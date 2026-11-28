@@ -266,6 +266,8 @@ golang_filter() { # $1 = kr|en   (성공 0 / 실패 1)
             else if (s ~ /^%%% /)  { t="H"; sd="kr"; n="%%% " substr(s,5) }
             else if (s ~ /^%%e /)  { t="P"; sd="en"; n="%% "  substr(s,5) }
             else if (s ~ /^%% /)   { t="P"; sd="kr"; n="%% "  substr(s,4) }
+            else if (s ~ /^#sece /){ t="S"; sd="en"; n="#sec " substr(s,7) }
+            else if (s ~ /^#sec /) { t="S"; sd="kr"; n="#sec " substr(s,6) }
             else if (s ~ /^#he /)  { t="D"; sd="en"; n="#h " substr(s,5) }
             else if (s ~ /^#h /)   { t="D"; sd="kr"; n="#h " substr(s,4) }
             else if (s ~ /^#e /)   { t="C"; sd="en"; n="# "   substr(s,4) }
@@ -414,9 +416,9 @@ fi
 # 필터 실패시 기존 sed 방식으로 폴백한다 (마스터를 그대로 쓰면 두 언어가 함께 보여 메뉴가 중복된다)
 if ! golang_filter "$GOLANG"; then
     if (($(locale | grep -ci "kr") == 0)); then
-        sed -i -e '/^%%% /d' -e 's/^%%%e /%%% /g' "$env"
+        sed -i -e '/^%%% /d' -e 's/^%%%e /%%% /g' -e '/^#sec /d' -e 's/^#sece /#sec /g' "$env"
     else
-        sed -i '/^%%%e /d' "$env"
+        sed -i -e '/^%%%e /d' -e '/^#sece /d' "$env"
     fi
 fi
 export GOLANG
@@ -645,15 +647,50 @@ process_commands() {
 #############################################################
 
 print_menulist() {
+    local _with_sec=0
+    [ "${1:-}" = "--with-sec" ] && _with_sec=1
     if [[ -n $chosen_command_sub ]] && [[ $chosen_command_sub != "{}" ]]; then
         # submenu list
         # 서브 메뉴에 {...} 테그를 떼고 이름만 출력
-        # {submenu} 떼고 출력
-        cat "$env" | grep -E '^%%%' | grep "$chosen_command_sub" | awk -F'}' '{print $2}'
+        # {submenu} 떼고 출력 (--with-sec 시 #sec {submenu_*} 도 @@SEC@@ 마커로 포함)
+        if [ "$_with_sec" -eq 1 ]; then
+            awk -v tag="$chosen_command_sub" '
+                index($0, tag) {
+                    if ($0 ~ /^#sec /) {
+                        i = index($0, "}")
+                        if (i > 0) {
+                            s = substr($0, i + 1)
+                            sub(/^[[:space:]]+/, "", s)
+                            if (s != "") print "@@SEC@@" s
+                        }
+                    } else if ($0 ~ /^%%%/) {
+                        i = index($0, "}")
+                        if (i > 0) print substr($0, i + 1)
+                    }
+                }
+            ' "$env"
+        else
+            cat "$env" | grep -E '^%%%' | grep "$chosen_command_sub" | awk -F'}' '{print $2}'
+        fi
     else
         # mainmenu list
-        # 메인 메뉴는 따로 테그가 없어서 바로 출력
-        cat "$env" | grep -E '^%%%' | grep -vE '\{submenu' | sed 's/%%% //'
+        # 메인 메뉴는 따로 테그가 없어서 바로 출력 (--with-sec 시 #sec 도 @@SEC@@ 마커로 포함)
+        if [ "$_with_sec" -eq 1 ]; then
+            awk '
+                /^#sec / && $0 !~ /\{submenu/ {
+                    s = substr($0, 6)
+                    sub(/^[[:space:]]+/, "", s)
+                    if (s != "") print "@@SEC@@" s
+                    next
+                }
+                /^%%%/ && $0 !~ /\{submenu/ {
+                    sub(/^%%% /, "")
+                    print
+                }
+            ' "$env"
+        else
+            cat "$env" | grep -E '^%%%' | grep -vE '\{submenu' | sed 's/%%% //'
+        fi
     fi
 }
 
@@ -1600,6 +1637,34 @@ _ui_sync_frame() {
     _UI_CACHE_KEY="$_key"
 }
 
+# 메인/중간 메뉴 공용 섹션 구분선 포맷터 (#sec 마커용, _UI_W 동적 너비 연동)
+_ui_fmt_section() {
+    local _stitle="$1" _target _pad _vis _tail
+    _ui_sync_frame
+    _target=$((_UI_W - 2))
+    [ "$_target" -lt 58 ] && _target=58
+    if [ "${GOTERM_ENC:-}" = "euckr" ]; then
+        _vis="$(printf '%s' "$_stitle" | LC_ALL=C awk '{ asc=0; non=0; for(i=1;i<=length($0);i++){ c=substr($0,i,1); if(c < "\200") asc++; else non++ } print asc + int(non/3*2) }')"
+        _pad=$((_target - _vis - 9))
+        [ "$_pad" -lt 4 ] && _pad=4
+        _tail="$(awk -v n="$_pad" 'BEGIN { s=""; for(i=0;i<n;i++) s=s "-"; printf "%s", s }')"
+        printf '%s' "--- [ ${_stitle} ] ${_tail}"
+    else
+        _vis="$(printf '%s' "$_stitle" | LC_ALL=C awk '{ asc=0; non=0; for(i=1;i<=length($0);i++){ c=substr($0,i,1); if(c < "\200") asc++; else non++ } print asc + int(non/3*2) }')"
+        if [ "$GOLANG" = "kr" ]; then
+            _pad=$((_target - _vis - 12))
+            [ "$_pad" -lt 4 ] && _pad=4
+            _tail="$(awk -v n="$_pad" 'BEGIN { s=""; for(i=0;i<n;i++) s=s "─"; printf "%s", s }')"
+            printf '%s' "───【 ◈ ${_stitle} 】${_tail}"
+        else
+            _pad=$((_target - _vis - 10))
+            [ "$_pad" -lt 4 ] && _pad=4
+            _tail="$(awk -v n="$_pad" 'BEGIN { s=""; for(i=0;i<n;i++) s=s "─"; printf "%s", s }')"
+            printf '%s' "───【 ${_stitle} 】${_tail}"
+        fi
+    fi
+}
+
 # 이전 화면을 스크롤백 버퍼 위로 완전히 밀어올린 뒤 현재 뷰포트 최상단(1,1)부터 깨끗하게 시작
 # - 최신 clear 의 \033[3J(스크롤백 삭제)를 쓰지 않아 마우스 스크롤업으로 이전 메뉴/출력을 그대로 볼 수 있음
 _clear_keep_scrollback() {
@@ -2135,8 +2200,24 @@ menufunc() {
                 _mb_dia="◈"
             fi
             # 메인 or 서브 메뉴 리스트 구성 loop
+            local _m_has_sec=0
             while read line; do
                 #set +x
+                # 선언형 섹션 구분선 (#sec / #sece) — 메인·중간 메뉴 공용, 메뉴 번호 미증가
+                case "$line" in
+                    "@@SEC@@"*)
+                        _m_has_sec=1
+                        local _sec_txt="${line#@@SEC@@}" _sec_hdr=""
+                        if [ ${#_m_disp_lines[@]} -gt 0 ]; then
+                            _m_disp_lines[${#_m_disp_lines[@]}]=""
+                            _m_disp_nums[${#_m_disp_nums[@]}]=""
+                        fi
+                        _sec_hdr="$(_ui_fmt_section "$_sec_txt")"
+                        _m_disp_lines[${#_m_disp_lines[@]}]=" $(ko "\033[1;36m${_sec_hdr}\033[0m")"
+                        _m_disp_nums[${#_m_disp_nums[@]}]=""
+                        continue
+                        ;;
+                esac
                 menu_idx=$((menu_idx + 1))
                 items=$(echo "$line" | sed -e 's/%%% //' -e 's/%% //')
 
@@ -2149,27 +2230,29 @@ menufunc() {
                     ((shortcut_idx++))
                 }
 
-                # 메인 메뉴일 때 (title_of_menu_sub 가 비어있을 때) 5대 테마 구분선 + 섹션 간 여백 삽입
+                # 메인 메뉴일 때 (#sec 미정의 구버전/커스텀 env 폴백) 5대 테마 구분선 + 섹션 간 여백 삽입
                 if [ -z "$title_of_menu_sub" ]; then
-                    local _ghdr=""
-                    if [ "$menu_idx" -eq 1 ]; then
-                        [ "$GOLANG" = "kr" ] && _ghdr="───【 ◈ 시스템 & 프로세스 & 로그 】─────────────────────────────" || _ghdr="--- [ System, Process & Logs ] --------------------------------"
-                    elif [ "$menu_idx" -eq 6 ]; then
-                        [ "$GOLANG" = "kr" ] && _ghdr="───【 ◈ 네트워크 & 보안 & 기본 설정 】─────────────────────────" || _ghdr="--- [ Network, Security & System Setup ] ----------------------"
-                    elif [ "$menu_idx" -eq 9 ]; then
-                        [ "$GOLANG" = "kr" ] && _ghdr="───【 ◈ 스토리지 & 클라우드 & 원격 터미널 】─────────────────────" || _ghdr="--- [ Storage, Cloud & Remote Terminal ] ----------------------"
-                    elif [ "$menu_idx" -eq 13 ]; then
-                        [ "$GOLANG" = "kr" ] && _ghdr="───【 ◈ 웹서버 & 가상화 & 컨테이너 (LAMP/Docker) 】─────────────" || _ghdr="--- [ Web, Virtualization & Containers (LAMP/Docker) ] --------"
-                    elif [ "$menu_idx" -eq 19 ]; then
-                        [ "$GOLANG" = "kr" ] && _ghdr="───【 ◈ BYUS 자체제작 앱 & 알림 / 도움말 】─────────────────────" || _ghdr="--- [ BYUS Custom Apps, Alerts & Help ] -----------------------"
-                    fi
-                    if [ -n "$_ghdr" ]; then
-                        if [ "$menu_idx" -gt 1 ]; then
-                            _m_disp_lines[${#_m_disp_lines[@]}]=""
+                    if [ "$_m_has_sec" -eq 0 ]; then
+                        local _ghdr=""
+                        if [ "$menu_idx" -eq 1 ]; then
+                            [ "$GOLANG" = "kr" ] && _ghdr="───【 ◈ 시스템 & 프로세스 & 로그 】─────────────────────────────" || _ghdr="--- [ System, Process & Logs ] --------------------------------"
+                        elif [ "$menu_idx" -eq 6 ]; then
+                            [ "$GOLANG" = "kr" ] && _ghdr="───【 ◈ 네트워크 & 보안 & 기본 설정 】─────────────────────────" || _ghdr="--- [ Network, Security & System Setup ] ----------------------"
+                        elif [ "$menu_idx" -eq 9 ]; then
+                            [ "$GOLANG" = "kr" ] && _ghdr="───【 ◈ 스토리지 & 클라우드 & 원격 터미널 】─────────────────────" || _ghdr="--- [ Storage, Cloud & Remote Terminal ] ----------------------"
+                        elif [ "$menu_idx" -eq 13 ]; then
+                            [ "$GOLANG" = "kr" ] && _ghdr="───【 ◈ 웹서버 & 가상화 & 컨테이너 (LAMP/Docker) 】─────────────" || _ghdr="--- [ Web, Virtualization & Containers (LAMP/Docker) ] --------"
+                        elif [ "$menu_idx" -eq 19 ]; then
+                            [ "$GOLANG" = "kr" ] && _ghdr="───【 ◈ BYUS 자체제작 앱 & 알림 / 도움말 】─────────────────────" || _ghdr="--- [ BYUS Custom Apps, Alerts & Help ] -----------------------"
+                        fi
+                        if [ -n "$_ghdr" ]; then
+                            if [ "$menu_idx" -gt 1 ]; then
+                                _m_disp_lines[${#_m_disp_lines[@]}]=""
+                                _m_disp_nums[${#_m_disp_nums[@]}]=""
+                            fi
+                            _m_disp_lines[${#_m_disp_lines[@]}]=" $(ko "\033[1;36m${_ghdr}\033[0m")"
                             _m_disp_nums[${#_m_disp_nums[@]}]=""
                         fi
-                        _m_disp_lines[${#_m_disp_lines[@]}]=" $(ko "\033[1;36m${_ghdr}\033[0m")"
-                        _m_disp_nums[${#_m_disp_nums[@]}]=""
                     fi
                 else
                     # 서브메뉴일 때 제목 앞 중복 번호(예: BYUS 1. / 1단계: 등) 정리
@@ -2216,7 +2299,7 @@ menufunc() {
                     _m_disp_lines[${#_m_disp_lines[@]}]="$(printf "\e[1m%-3s\e[0m ${items}" ${menu_idx}.)"
                 fi
                 _m_disp_nums[${#_m_disp_nums[@]}]="$menu_idx"
-            done < <(print_menulist) # %%% 모음 가져와서 파싱
+            done < <(print_menulist --with-sec) # %%% 및 #sec 모음 가져와서 파싱
 
             # 0 / q 종료 기능은 입력 핸들러에서 그대로 유지 (화면 2줄 절약을 위해 0. Exit [q] 표시 생략)
 
