@@ -2150,7 +2150,7 @@ menufunc() {
             _ui_sync_frame
             _m_dline="$_UI_DLINE"
             _m_hline="$_UI_HLINE"
-            _m_hdr_buf="$(printf '\x1b[38;5;75m%s\x1b[0m :%s\n' "$_m_dline" "$choiceloop")"$'\n'
+            _m_hdr_buf="$(printf '\x1b[38;5;75m%s\x1b[0m\n' "$_m_dline")"$'\n'
             _m_hdr_buf="${_m_hdr_buf}$(echo -e "* $title $flow")"$'\n'
             _m_hdr_buf="${_m_hdr_buf}$(printf '\x1b[38;5;110m%s\x1b[0m\n' "$_m_hline")"$'\n'
             if [ ! "$title_of_menu_sub" ]; then
