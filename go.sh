@@ -1565,6 +1565,41 @@ _get_term_size() {
     case "$_TS_COLS" in [1-9][0-9]*) ;; *) _TS_COLS=120 ;; esac
 }
 
+# 동적 UI 프레임 너비/구분선 캐시 (80컬럼 고정 탈피, 최소 60 ~ 최대 120컬럼)
+_UI_CACHE_KEY=""
+_UI_W=80
+_UI_DLINE=""
+_UI_HLINE=""
+_ui_sync_frame() {
+    local _cols="${1:-}" _w _key _dc _sc
+    if [ -z "$_cols" ]; then
+        local _TS_LINES="" _TS_COLS=""
+        _get_term_size
+        _cols="${_TS_COLS:-80}"
+    fi
+    _w="$_cols"
+    if [ "$_w" -gt 126 ]; then
+        _w=120
+    elif [ "$_w" -gt 66 ]; then
+        _w=$((_w - 6))
+    elif [ "$_w" -lt 60 ]; then
+        _w=60
+    fi
+    _key="${_w}:${GOTERM_ENC:-utf8}"
+    if [ "$_key" = "$_UI_CACHE_KEY" ] && [ -n "$_UI_DLINE" ] && [ -n "$_UI_HLINE" ]; then
+        return 0
+    fi
+    _UI_W="$_w"
+    if [ "${GOTERM_ENC:-}" = "euckr" ]; then
+        _dc="="; _sc="-"
+    else
+        _dc="━"; _sc="─"
+    fi
+    _UI_DLINE="$(awk -v n="$_w" -v c="$_dc" 'BEGIN { s=""; for (i=0; i<n; i++) s=s c; printf "%s", s }')"
+    _UI_HLINE="$(awk -v n="$_w" -v c="$_sc" 'BEGIN { s=""; for (i=0; i<n; i++) s=s c; printf "%s", s }')"
+    _UI_CACHE_KEY="$_key"
+}
+
 # 이전 화면을 스크롤백 버퍼 위로 완전히 밀어올린 뒤 현재 뷰포트 최상단(1,1)부터 깨끗하게 시작
 # - 최신 clear 의 \033[3J(스크롤백 삭제)를 쓰지 않아 마우스 스크롤업으로 이전 메뉴/출력을 그대로 볼 수 있음
 _clear_keep_scrollback() {
@@ -1633,8 +1668,9 @@ _render_page_bar() {
         _rstr="        "
     fi
 
+    _ui_sync_frame
     local _mid="[ ${_cpg} / ${_tpg} ]"
-    local _rem=$(( 64 - ${#_mid} ))
+    local _rem=$(( _UI_W - 16 - ${#_mid} ))
     [ "$_rem" -lt 2 ] && _rem=2
     local _lpad=$(( _rem / 2 ))
     local _rpad=$(( _rem - _lpad ))
@@ -1649,16 +1685,19 @@ _render_cmd_detail_card() {
         _desc="${chosen_desc[$((_orig - 1))]-}"
     fi
 
-    local _sline _icon _dot _arr _lr _tri
+    _ui_sync_frame
+    local _sline="$_UI_HLINE" _icon _dot _arr _lr _tri
+    local _title_max=$((_UI_W - 26)) _cmd_max=$((_UI_W - 14)) _body_max=$((_UI_W - 16))
+    [ "$_title_max" -lt 40 ] && _title_max=40
+    [ "$_cmd_max" -lt 54 ] && _cmd_max=54
+    [ "$_body_max" -lt 54 ] && _body_max=54
     if [ "${GOTERM_ENC:-}" = "euckr" ]; then
-        _sline="--------------------------------------------------------------------------------"
         _icon="[*]"
         _dot="*"
         _arr="Up/Dn"
         _lr="L/R"
         _tri="$(ko '▶')"
     else
-        _sline="────────────────────────────────────────────────────────────────────────────────"
         _icon="🔎"
         _dot="•"
         _arr="↑↓"
@@ -1694,7 +1733,7 @@ _render_cmd_detail_card() {
     fi
     _title="$(_strip_dup_num "$_title")"
     [ -z "$_title" ] && _title="#$_sel"
-    [ ${#_title} -gt 54 ] && _title="${_title:0:51}..."
+    [ ${#_title} -gt "$_title_max" ] && _title="${_title:0:$((_title_max - 3))}..."
 
     local _clean_cmd="$_cmd"
     _clean_cmd="${_clean_cmd#!!! }"
@@ -1703,8 +1742,8 @@ _render_cmd_detail_card() {
     _clean_cmd="${_clean_cmd//@colon@/:}"
     _clean_cmd="${_clean_cmd//@dot@/.}"
     _clean_cmd="${_clean_cmd//@@//}"
-    if [ ${#_clean_cmd} -gt 66 ]; then
-        _clean_cmd="${_clean_cmd:0:63}..."
+    if [ ${#_clean_cmd} -gt "$_cmd_max" ]; then
+        _clean_cmd="${_clean_cmd:0:$((_cmd_max - 3))}..."
     fi
 
     local _vars=""
@@ -1715,7 +1754,7 @@ _render_cmd_detail_card() {
     if [ "$GOLANG" = "kr" ]; then
         ko "\r %s \x1b[1;33m선택된 항목 상세\x1b[0m  -  \x1b[1;37m[%s] %s\x1b[0m   %b\x1b[K\n" "$_icon" "$_sel" "$_title" "$_badge"
         if [ -n "$_body" ]; then
-            [ ${#_body} -gt 64 ] && _body="${_body:0:61}..."
+            [ ${#_body} -gt "$_body_max" ] && _body="${_body:0:$((_body_max - 3))}..."
             ko "\r    \x1b[1;36m%s 설명 :\x1b[0m %s\x1b[K\n" "$_dot" "$_body"
         else
             ko "\r    \x1b[1;33m%s 명령 :\x1b[0m \x1b[37m%s\x1b[0m\x1b[K\n" "$_dot" "$_clean_cmd"
@@ -1733,7 +1772,7 @@ _render_cmd_detail_card() {
     else
         printf "\r %s \x1b[1;33mSelected Item Detail\x1b[0m  -  \x1b[1;37m[%s] %s\x1b[0m   %b\x1b[K\n" "$_icon" "$_sel" "$_title" "$_badge"
         if [ -n "$_body" ]; then
-            [ ${#_body} -gt 64 ] && _body="${_body:0:61}..."
+            [ ${#_body} -gt "$_body_max" ] && _body="${_body:0:$((_body_max - 3))}..."
             printf "\r    \x1b[1;36m%s Desc :\x1b[0m %s\x1b[K\n" "$_dot" "$_body"
         else
             printf "\r    \x1b[1;33m%s Cmd  :\x1b[0m \x1b[37m%s\x1b[0m\x1b[K\n" "$_dot" "$_clean_cmd"
@@ -1797,19 +1836,21 @@ _render_main_detail_card() {
         [ -z "$_preview" ] && _preview="-"
         _m_detail_cache[$_sel]="$_preview"
     fi
+    _ui_sync_frame
+    local _prev_max=$((_UI_W - 14)) _mtitle_max=$((_UI_W - 30))
+    [ "$_prev_max" -lt 54 ] && _prev_max=54
+    [ "$_mtitle_max" -lt 40 ] && _mtitle_max=40
     [ "$_preview" = "-" ] && _preview=""
-    [ ${#_preview} -gt 66 ] && _preview="${_preview:0:63}..."
+    [ ${#_preview} -gt "$_prev_max" ] && _preview="${_preview:0:$((_prev_max - 3))}..."
 
-    local _sline _icon _dot _arr _tri _dia
+    local _sline="$_UI_HLINE" _icon _dot _arr _tri _dia
     if [ "${GOTERM_ENC:-}" = "euckr" ]; then
-        _sline="--------------------------------------------------------------------------------"
         _icon="[*]"
         _dot="*"
         _arr="Up/Dn"
         _tri="$(ko '▶')"
         _dia="$(ko '◈')"
     else
-        _sline="────────────────────────────────────────────────────────────────────────────────"
         _icon="🔎"
         _dot="•"
         _arr="↑↓"
@@ -1820,7 +1861,7 @@ _render_main_detail_card() {
     local _clean_title="$_m_title"
     _clean_title="$(printf '%s' "$_clean_title" | sed -e 's/\x1b\[[0-9;]*m//g' -e 's/^[[:space:]]*>//')"
     _clean_title="$(_strip_dup_num "$_clean_title")"
-    [ ${#_clean_title} -gt 50 ] && _clean_title="${_clean_title:0:47}..."
+    [ ${#_clean_title} -gt "$_mtitle_max" ] && _clean_title="${_clean_title:0:$((_mtitle_max - 3))}..."
 
     local _badge=""
     if [ "$_m_is_sub" -eq 1 ]; then
@@ -2041,13 +2082,9 @@ menufunc() {
 
         if [ -z "$skipmain" ]; then
             local _m_dline _m_hline
-            if [ "${GOTERM_ENC:-}" = "euckr" ]; then
-                _m_dline="================================================================================"
-                _m_hline="--------------------------------------------------------------------------------"
-            else
-                _m_dline="━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                _m_hline="────────────────────────────────────────────────────────────────────────────────"
-            fi
+            _ui_sync_frame
+            _m_dline="$_UI_DLINE"
+            _m_hline="$_UI_HLINE"
             _m_hdr_buf="$(printf '\x1b[38;5;75m%s\x1b[0m :%s\n' "$_m_dline" "$choiceloop")"$'\n'
             _m_hdr_buf="${_m_hdr_buf}$(echo -e "* $title $flow")"$'\n'
             _m_hdr_buf="${_m_hdr_buf}$(printf '\x1b[38;5;110m%s\x1b[0m\n' "$_m_hline")"$'\n'
@@ -2672,14 +2709,8 @@ menufunc() {
                             else
                                 [ "$GOLANG" = "kr" ] && _vmode_badge="$(ko '보기: 명령어 (V 로 전환)')" || _vmode_badge="View: Cmd (toggle V)"
                             fi
-                            local _cl_dline _cl_hline
-                            if [ "${GOTERM_ENC:-}" = "euckr" ]; then
-                                _cl_dline="================================================================================"
-                                _cl_hline="--------------------------------------------------------------------------------"
-                            else
-                                _cl_dline="━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                                _cl_hline="────────────────────────────────────────────────────────────────────────────────"
-                            fi
+                            _ui_sync_frame
+                            local _cl_dline="$_UI_DLINE" _cl_hline="$_UI_HLINE"
                             local _hl_badge=""
                             if [ -n "${_IDX_HILITE_KW:-}" ]; then
                                 _hl_badge="$(printf '  \x1b[1;37;41m [I] %s \x1b[0m' "$_IDX_HILITE_KW")"
@@ -2882,8 +2913,9 @@ menufunc() {
                                     #  ': 라벨 ; 명령' 의 라벨은 색칠 규칙 대상에서 완전히 제외하고,
                                     #  명령 부분만 색칠한 뒤 라벨을 금색(256색) / 노란색(ANSI 16색)으로 감싸 다시 붙인다.
                                     local _pi_pfx _kbadge _rendered _fold_w
-                                    _fold_w=$((_term_cols > 30 ? _term_cols - 8 : 22))
-                                    [ "$_fold_w" -gt 126 ] && _fold_w=126
+                                    _ui_sync_frame "$_term_cols"
+                                    _fold_w=$((_UI_W - 6))
+                                    [ "$_fold_w" -lt 22 ] && _fold_w=22
                                     _pi_pfx="$(printf "\e[1m%-3s\e[0m " "${pi}")"
                                     _kbadge="$(_cmd_kind_badge "$c_cmd")"
                                     _rendered="$(echo "$processed_cmd" | fold -sw "$_fold_w" | sed -e '2,$s/^/    /' \
@@ -5385,6 +5417,132 @@ CYN1() { echo -en "\033[1;36m"; }
 WHT1() { echo -en "\033[1;37m"; }
 YBL() { echo -en "\033[1;33;44m"; }
 YRE() { echo -en "\033[1;33;41m"; }
+
+# 의미 보존형 색상 출력 (서브셸 없이 1줄 출력)
+# ex) cecho ok "Syntax OK" / cecho err "실패" / cecho warn "주의" / cecho info "안내"
+cecho() {
+    local _style="$1" _code="0"
+    shift
+    case "$_style" in
+        ok|green|GRN1)    _code="1;32" ;;
+        err|red|RED1)     _code="1;31" ;;
+        warn|yellow|YEL1) _code="1;33" ;;
+        info|cyan|CYN1)   _code="1;36" ;;
+        blue|BLU1)        _code="1;34" ;;
+        mag|MAG1)         _code="1;35" ;;
+        bold|wht|WHT1)    _code="1;37" ;;
+        dim)              _code="0;90" ;;
+    esac
+    printf '\033[%sm%s\033[0m\n' "$_code" "$*"
+}
+
+# 필드 추출 축약 헬퍼 (awk1..10 대체용, -c 옵션 시 콤마 구분)
+# ex) ps -ef | acol 2  /  cat data.csv | acol -c 3
+acol() {
+    local _sep="" _idx="$1"
+    if [ "$_idx" = "-c" ]; then
+        _sep="-F,"
+        _idx="$2"
+    fi
+    [ -z "$_idx" ] && _idx=1
+    awk $_sep -v n="$_idx" '{print $n}'
+}
+
+# pstree -pl 에서 패턴에 일치하는 PID 목록 추출 (-p: 파이프 '|' 구분, -v: 매칭 트리 stderr 출력)
+# ex) p="$(pstree_pids -p -v bash)" && ps -ef | gfind 2 "$p" | cpipe
+pstree_pids() {
+    local _pipe=0 _verb=0 _pat="" _v="" _p=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -p) _pipe=1 ;;
+            -v) _verb=1 ;;
+            *)  _pat="$1" ;;
+        esac
+        shift
+    done
+    [ -z "$_pat" ] && return 1
+    _v="$(pstree -pl 2>/dev/null | grep -E -- "-${_pat}\(|-\{${_pat}\}")"
+    [ -z "$_v" ] && return 1
+    [ "$_verb" -eq 1 ] && printf '%s\n' "$_v" | column -t >&2
+    if [ "$_pipe" -eq 1 ]; then
+        _p="$(printf '%s\n' "$_v" | awk -F '[()]' '{for(i=2; i<=NF; i+=2) printf "%s|", $i} END {print ""}' | sed 's/|$//')"
+    else
+        _p="$(printf '%s\n' "$_v" | awk -F '[()]' '{for(i=2; i<=NF; i+=2) printf "%s ", $i} END {print ""}' | sed 's/[[:space:]]*$//')"
+    fi
+    [ -n "$_p" ] && printf '%s\n' "$_p"
+}
+
+# pstree -pl 기반 안전 일괄 종료 (PPID 1 제외, 확인 프롬프트 포함)
+# ex) pstree_kill go.sh
+pstree_kill() {
+    local _pat="$1" _p="" _pg="" _targets="" _ans=""
+    [ -z "$_pat" ] && { cecho warn "Usage: pstree_kill <process_pattern>"; return 1; }
+    _p="$(pstree_pids -v "$_pat")"
+    [ -z "$_p" ] && { cecho warn "일치하는 프로세스 없음: $_pat"; return 1; }
+    _pg="$(printf '%s' "$_p" | tr ' ' '|' | sed 's/|$//')"
+    echo "search: $_p"
+    _targets="$(ps -ef | awk -v pg="$_pg" '$2 ~ ("^(" pg ")$") && $3 != 1 {printf "%s ", $2}')"
+    [ -z "$_targets" ] && { cecho warn "종료 대상 없음 (PPID 1 제외)"; return 1; }
+    printf 'match : %s---> kill? [Enter] ' "$_targets"
+    read _ans && echo "$_targets" | xargs kill
+}
+
+# 서비스 제어 통합 헬퍼 (systemd 우선, 구버전 service/chkconfig 자동 폴백)
+# ex) svc status nginx / svc restart apache2 / svc enable docker
+svc() {
+    local _act="$1" _name="$2"
+    [ -z "$_act" ] || [ -z "$_name" ] && { cecho warn "Usage: svc <status|start|stop|restart|reload|enable|disable|is-active> <service>"; return 1; }
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        systemctl "$_act" "$_name"
+    else
+        case "$_act" in
+            enable)  command -v chkconfig >/dev/null 2>&1 && chkconfig "$_name" on  || update-rc.d "$_name" defaults ;;
+            disable) command -v chkconfig >/dev/null 2>&1 && chkconfig "$_name" off || update-rc.d "$_name" remove ;;
+            is-active) service "$_name" status >/dev/null 2>&1 && echo "active" || { echo "inactive"; return 3; } ;;
+            *)       service "$_name" "$_act" ;;
+        esac
+    fi
+}
+
+# journalctl 유닛 로그 조회 헬퍼 (기본 100줄 + cpipe, -f 로 실시간 추적)
+# ex) jlog nginx 200 / jlog ssh -f
+jlog() {
+    local _unit="$1" _arg="${2:-100}"
+    [ -z "$_unit" ] && { cecho warn "Usage: jlog <unit> [lines|-f]"; return 1; }
+    if [ "$_arg" = "-f" ] || [ "$_arg" = "follow" ]; then
+        journalctl -u "$_unit" -f --no-pager | cpipe
+    else
+        journalctl -u "$_unit" -n "$_arg" --no-pager | cpipe
+    fi
+}
+
+# 방화벽 통합 헬퍼 (ufw / firewall-cmd / iptables 자동 감지)
+# ex) fw status / fw list / fw ban 1.2.3.4 / fw unban 1.2.3.4
+fw() {
+    local _act="${1:-status}" _ip="${2:-}"
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "Status: active"; then
+        case "$_act" in
+            status|list) ufw status numbered ;;
+            ban)   [ -n "$_ip" ] && ufw insert 1 deny from "$_ip" to any || cecho warn "Usage: fw ban <IP>" ;;
+            unban) [ -n "$_ip" ] && ufw delete deny from "$_ip" to any   || cecho warn "Usage: fw unban <IP>" ;;
+            *)     cecho warn "Usage: fw <status|list|ban|unban> [IP]" ;;
+        esac
+    elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+        case "$_act" in
+            status|list) firewall-cmd --list-all ;;
+            ban)   [ -n "$_ip" ] && firewall-cmd --add-rich-rule="rule family='ipv4' source address='$_ip' reject" || cecho warn "Usage: fw ban <IP>" ;;
+            unban) [ -n "$_ip" ] && firewall-cmd --remove-rich-rule="rule family='ipv4' source address='$_ip' reject" || cecho warn "Usage: fw unban <IP>" ;;
+            *)     cecho warn "Usage: fw <status|list|ban|unban> [IP]" ;;
+        esac
+    else
+        case "$_act" in
+            status|list) iptables -nL --line-numbers ;;
+            ban)   [ -n "$_ip" ] && iptables -I INPUT -s "$_ip" -j DROP || cecho warn "Usage: fw ban <IP>" ;;
+            unban) [ -n "$_ip" ] && iptables -D INPUT -s "$_ip" -j DROP || cecho warn "Usage: fw unban <IP>" ;;
+            *)     cecho warn "Usage: fw <status|list|ban|unban> [IP]" ;;
+        esac
+    fi
+}
 
 # noansi
 noansised() { sed 's/\\033\[[0-9;]*[MKHJm]//g'; }
