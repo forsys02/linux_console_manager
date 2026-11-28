@@ -1637,30 +1637,31 @@ _ui_sync_frame() {
     _UI_CACHE_KEY="$_key"
 }
 
-# 메인/중간 메뉴 공용 섹션 구분선 포맷터 (#sec 마커용, _UI_W 동적 너비 연동)
+# 메인/중간 메뉴 공용 섹션 구분선 포맷터 (#sec 마커용, 메인 줄 _UI_W 보다 짧게 안쪽 계층감 유지)
 _ui_fmt_section() {
     local _stitle="$1" _target _pad _vis _tail
     _ui_sync_frame
-    _target=$((_UI_W - 2))
-    [ "$_target" -lt 58 ] && _target=58
+    _target=$((_UI_W * 78 / 100))
+    [ "$_target" -lt 50 ] && _target=50
+    [ "$_target" -gt $((_UI_W - 10)) ] && _target=$((_UI_W - 10))
     if [ "${GOTERM_ENC:-}" = "euckr" ]; then
         _vis="$(printf '%s' "$_stitle" | LC_ALL=C awk '{ asc=0; non=0; for(i=1;i<=length($0);i++){ c=substr($0,i,1); if(c < "\200") asc++; else non++ } print asc + int(non/3*2) }')"
-        _pad=$((_target - _vis - 9))
-        [ "$_pad" -lt 4 ] && _pad=4
+        _pad=$((_target - _vis - 8))
+        [ "$_pad" -lt 3 ] && _pad=3
         _tail="$(awk -v n="$_pad" 'BEGIN { s=""; for(i=0;i<n;i++) s=s "-"; printf "%s", s }')"
-        printf '%s' "--- [ ${_stitle} ] ${_tail}"
+        printf '%s' "-- [ ${_stitle} ] ${_tail}"
     else
         _vis="$(printf '%s' "$_stitle" | LC_ALL=C awk '{ asc=0; non=0; for(i=1;i<=length($0);i++){ c=substr($0,i,1); if(c < "\200") asc++; else non++ } print asc + int(non/3*2) }')"
         if [ "$GOLANG" = "kr" ]; then
-            _pad=$((_target - _vis - 12))
-            [ "$_pad" -lt 4 ] && _pad=4
-            _tail="$(awk -v n="$_pad" 'BEGIN { s=""; for(i=0;i<n;i++) s=s "─"; printf "%s", s }')"
-            printf '%s' "───【 ◈ ${_stitle} 】${_tail}"
-        else
             _pad=$((_target - _vis - 10))
-            [ "$_pad" -lt 4 ] && _pad=4
+            [ "$_pad" -lt 3 ] && _pad=3
             _tail="$(awk -v n="$_pad" 'BEGIN { s=""; for(i=0;i<n;i++) s=s "─"; printf "%s", s }')"
-            printf '%s' "───【 ${_stitle} 】${_tail}"
+            printf '%s' "──【 ◈ ${_stitle} 】${_tail}"
+        else
+            _pad=$((_target - _vis - 8))
+            [ "$_pad" -lt 3 ] && _pad=3
+            _tail="$(awk -v n="$_pad" 'BEGIN { s=""; for(i=0;i<n;i++) s=s "─"; printf "%s", s }')"
+            printf '%s' "──【 ${_stitle} 】${_tail}"
         fi
     fi
 }
@@ -2213,7 +2214,7 @@ menufunc() {
                             _m_disp_nums[${#_m_disp_nums[@]}]=""
                         fi
                         _sec_hdr="$(_ui_fmt_section "$_sec_txt")"
-                        _m_disp_lines[${#_m_disp_lines[@]}]=" $(ko "\033[1;36m${_sec_hdr}\033[0m")"
+                        _m_disp_lines[${#_m_disp_lines[@]}]="  $(ko "\033[1;36m${_sec_hdr}\033[0m")"
                         _m_disp_nums[${#_m_disp_nums[@]}]=""
                         continue
                         ;;
@@ -2235,22 +2236,22 @@ menufunc() {
                     if [ "$_m_has_sec" -eq 0 ]; then
                         local _ghdr=""
                         if [ "$menu_idx" -eq 1 ]; then
-                            [ "$GOLANG" = "kr" ] && _ghdr="───【 ◈ 시스템 & 프로세스 & 로그 】─────────────────────────────" || _ghdr="--- [ System, Process & Logs ] --------------------------------"
+                            [ "$GOLANG" = "kr" ] && _ghdr="$(_ui_fmt_section "시스템 & 프로세스 & 로그")" || _ghdr="$(_ui_fmt_section "System, Process & Logs")"
                         elif [ "$menu_idx" -eq 6 ]; then
-                            [ "$GOLANG" = "kr" ] && _ghdr="───【 ◈ 네트워크 & 보안 & 기본 설정 】─────────────────────────" || _ghdr="--- [ Network, Security & System Setup ] ----------------------"
+                            [ "$GOLANG" = "kr" ] && _ghdr="$(_ui_fmt_section "네트워크 & 보안 & 기본 설정")" || _ghdr="$(_ui_fmt_section "Network, Security & System Setup")"
                         elif [ "$menu_idx" -eq 9 ]; then
-                            [ "$GOLANG" = "kr" ] && _ghdr="───【 ◈ 스토리지 & 클라우드 & 원격 터미널 】─────────────────────" || _ghdr="--- [ Storage, Cloud & Remote Terminal ] ----------------------"
+                            [ "$GOLANG" = "kr" ] && _ghdr="$(_ui_fmt_section "스토리지 & 클라우드 & 원격 터미널")" || _ghdr="$(_ui_fmt_section "Storage, Cloud & Remote Terminal")"
                         elif [ "$menu_idx" -eq 13 ]; then
-                            [ "$GOLANG" = "kr" ] && _ghdr="───【 ◈ 웹서버 & 가상화 & 컨테이너 (LAMP/Docker) 】─────────────" || _ghdr="--- [ Web, Virtualization & Containers (LAMP/Docker) ] --------"
+                            [ "$GOLANG" = "kr" ] && _ghdr="$(_ui_fmt_section "웹서버 & 가상화 & 컨테이너 (LAMP/Docker)")" || _ghdr="$(_ui_fmt_section "Web, Virtualization & Containers (LAMP/Docker)")"
                         elif [ "$menu_idx" -eq 19 ]; then
-                            [ "$GOLANG" = "kr" ] && _ghdr="───【 ◈ BYUS 자체제작 앱 & 알림 / 도움말 】─────────────────────" || _ghdr="--- [ BYUS Custom Apps, Alerts & Help ] -----------------------"
+                            [ "$GOLANG" = "kr" ] && _ghdr="$(_ui_fmt_section "BYUS 자체제작 앱 & 알림 / 도움말")" || _ghdr="$(_ui_fmt_section "BYUS Custom Apps, Alerts & Help")"
                         fi
                         if [ -n "$_ghdr" ]; then
                             if [ "$menu_idx" -gt 1 ]; then
                                 _m_disp_lines[${#_m_disp_lines[@]}]=""
                                 _m_disp_nums[${#_m_disp_nums[@]}]=""
                             fi
-                            _m_disp_lines[${#_m_disp_lines[@]}]=" $(ko "\033[1;36m${_ghdr}\033[0m")"
+                            _m_disp_lines[${#_m_disp_lines[@]}]="  $(ko "\033[1;36m${_ghdr}\033[0m")"
                             _m_disp_nums[${#_m_disp_nums[@]}]=""
                         fi
                     fi
