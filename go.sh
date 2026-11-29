@@ -226,6 +226,28 @@ fi
 # console error level print
 [[ $(tty) == /dev/tty* ]] && echo 3 4 1 7 >/proc/sys/kernel/printk 2>/dev/null
 
+# 시리얼 콘솔(ttyS* 등) 접속 시 실제 터미널 크기 동기화 (Bash 2 호환 + 타임아웃 안전장치)
+fixsize() {
+    [ -t 0 ] && [ -t 1 ] || return 0
+    local _old _r _c _t=1
+    [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && _t=0.5
+    _old="$(stty -g </dev/tty 2>/dev/null)" || return 0
+    stty raw -echo min 0 time 5 </dev/tty 2>/dev/null
+    printf '\0337\033[r\033[999;999H\033[6n\0338' >/dev/tty
+    IFS='[;' read -r -t "$_t" -d R _ _r _c </dev/tty 2>/dev/null
+    stty "$_old" </dev/tty 2>/dev/null
+    case "$_r" in [1-9][0-9]*) ;; *) return 1 ;; esac
+    case "$_c" in [1-9][0-9]*) ;; *) return 1 ;; esac
+    stty rows "$_r" cols "$_c" </dev/tty 2>/dev/null
+    LINES="$_r"
+    COLUMNS="$_c"
+    _UI_CACHE_KEY=""
+}
+
+case "$(tty 2>/dev/null)" in
+    /dev/ttyS*|/dev/ttyAMA*|/dev/hvc*|/dev/ttyUSB*) fixsize ;;
+esac
+
 # cmd 라인뒤 주석제거 // 빈줄은 그대로 //  trim
 #sed -i 's/\([[:blank:]]\+\)#\([[:blank:]]\|$\).*/\1/' "$env"
 #sed -i -e 's/\([[:blank:]]\+\)#\([[:blank:]]\|$\).*/\1/' -e '/^[[:blank:]]\+$/d' "$env"
@@ -16039,8 +16061,10 @@ _dk_render_row() {
 }
 
 _dk_render_full() {
-    _DK_LINES=$(tput lines 2>/dev/null || echo 24)
-    _DK_COLS=$(tput cols 2>/dev/null || echo 100)
+    local _TS_LINES="" _TS_COLS=""
+    _get_term_size
+    _DK_LINES="${_TS_LINES:-24}"
+    _DK_COLS="${_TS_COLS:-100}"
     [ "$_DK_LINES" -lt 16 ] && _DK_LINES=16
     [ "$_DK_COLS" -lt 70 ] && _DK_COLS=70
     _DK_PAGE=$((_DK_LINES - 9))
@@ -18999,8 +19023,10 @@ _px_render_row() {
 }
 
 _px_render_full() {
-    _PX_LINES=$(tput lines 2>/dev/null || echo 24)
-    _PX_COLS=$(tput cols 2>/dev/null || echo 100)
+    local _TS_LINES="" _TS_COLS=""
+    _get_term_size
+    _PX_LINES="${_TS_LINES:-24}"
+    _PX_COLS="${_TS_COLS:-100}"
     [ "$_PX_LINES" -lt 16 ] && _PX_LINES=16
     [ "$_PX_COLS" -lt 70 ] && _PX_COLS=70
     _PX_PAGE=$((_PX_LINES - 9))
