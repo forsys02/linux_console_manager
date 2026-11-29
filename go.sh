@@ -3025,6 +3025,7 @@ menufunc() {
                                     _pi_pfx="$(printf "\e[1m%-3s\e[0m " "${pi}")"
                                     _kbadge="$(_cmd_kind_badge "$c_cmd")"
                                     _rendered="$(echo "$processed_cmd" | fold -sw "$_fold_w" | sed -e '2,$s/^/    /' \
+                                        -e '1 { /^\(: \|!!! : \)/ { :nl_join /;/! { $! { N; b nl_join; }; }; } }' \
                                         -e '/^\(: \|!!! : \)/ { h; s/^[^;]*;/__NULLABEL__;/; }' \
                                         -e 's/@@@@\([^ ]*\)@@@@/\x1b[1;37m\1\x1b[0m/g' \
                                         -e 's/@@@\([^ ]*\)@@@/\x1b[1;30;9m\1\x1b[0m/g' \
@@ -3040,7 +3041,7 @@ menufunc() {
                                         -e '/^#/! s/\(unsetvar\|unset\|stopped\|stop\|stopall\|allstop\|download\|\<down\>\|disable\|disabled\)/\x1b[31m\1\x1b[0m/g' \
                                         -e '/^#/! s/\(restart\|reload\|autostart\|startall\|start\|update\|upgrade\|\<up\>\|enable\|enabled\)/\x1b[1;32m\1\x1b[0m/g' \
                                         -e '/^#/! s/\(\.\.\.\|;;\)/\x1b[1;36m\1\x1b[0m/g' \
-                                        -e '/^__NULLABEL__/ { x; s/;.*$//; s/@@@@//g; s/@@@//g; G; s/__NULLABEL__;//; s/\n/;/; s/^\([^;]*\);/'"${_nullabel_clr}"'\1\x1b[0m;/; }' \
+                                        -e '/^__NULLABEL__/ { x; s/;.*$//; s/@@@@//g; s/@@@//g; s/\n/\x1b[0m\n    '"${_nullabel_clr}"'/g; s/^/'"${_nullabel_clr}"'/; s/$/\x1b[0m/; G; s/\n__NULLABEL__;/;/; }' \
                                         -e '/^ *#/!b a' -e 's/\(\x1b\[0m\)/\x1b[1;36m/g' -e ':a' \
                                         -e 's/# \(.*\)/\x1b[1;36m# \1\x1b[0m/' \
                                         -e 's/#$/\x1b[1;36m#\x1b[0m/')"
