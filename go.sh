@@ -20091,6 +20091,8 @@ yyay() {
     [[ " $* " == *" Cancel "* ]] && echo "Canceled... " && return 1
 
     command -v yum >/dev/null 2>&1 && yum="yum" || yum="apt"
+    # apt는 install 전 인덱스 갱신 필수 (신규 VM/CT "Unable to locate package" 방지)
+    [ "$yum" = "apt" ] && { echo "   ⏳ apt 인덱스 갱신 중..."; apt-get update -qq >/dev/null 2>&1; }
     while [ $# -gt 0 ]; do
         $yum install -y "$1"
         shift
