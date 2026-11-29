@@ -19196,6 +19196,34 @@ _px_serial_enter() {
     fi
 }
 
+# Proxmox 전원 제어 비동기 래퍼 (pvesh/qm/pct 동기 블로킹으로 화면 멈춤 방지)
+# - 최대 5초 대기 후 완료되면 결과 즉시 반영, 5초 초과 시 백그라운드(disown) 유지 + TUI 즉시 복귀
+_px_run_power() {
+    local _lbl="$1" _tgt="$2"; shift 2
+    local _tmpf="/tmp/.px_pwr_$$.log" _pid _i=0 _rc _out
+    _px_p '\033[1;33m⏳ %s 요청 중... (%s)\033[0m\n' "$_lbl" "$_tgt"
+    "$@" </dev/null >"$_tmpf" 2>&1 &
+    _pid=$!
+    while kill -0 "$_pid" 2>/dev/null && [ "$_i" -lt 25 ]; do
+        sleep 0.2
+        _i=$((_i + 1))
+    done
+    if kill -0 "$_pid" 2>/dev/null; then
+        disown "$_pid" 2>/dev/null
+        rm -f "$_tmpf" 2>/dev/null
+        _PX_MSG="⏳ ${_lbl} 백그라운드 진행 중: ${_tgt} (잠시 후 [r] 새로고침)"
+    else
+        wait "$_pid"; _rc=$?
+        _out="$(tr '\n' ' ' < "$_tmpf" 2>/dev/null | cut -c1-120)"
+        rm -f "$_tmpf" 2>/dev/null
+        if [ "$_rc" -eq 0 ]; then
+            _PX_MSG="✔ ${_lbl} 완료: ${_tgt}"
+        else
+            _PX_MSG="✖ ${_lbl} 실패: ${_out:-exit $_rc}"
+        fi
+    fi
+}
+
 _px_vm_action() {
     local _act="$1" _idx="$2"
     local _meta="${_PX_META[$_idx]}"
@@ -19239,34 +19267,24 @@ _px_vm_action() {
             ;;
 
         toggle)
+            local _tgt="${_type}/${_vmid} (${_nm})"
             if [ "$_st" = "running" ]; then
                 if [ "$_PX_HAS_PVESH" = "1" ]; then
-                    _out=$(pvesh create "${_path}/status/shutdown" 2>&1)
+                    _px_run_power "정상 종료(shutdown)" "$_tgt" pvesh create "${_path}/status/shutdown"
                 elif [ "$_type" = "qemu" ]; then
-                    _out=$(qm shutdown "$_vmid" 2>&1)
+                    _px_run_power "정상 종료(shutdown)" "$_tgt" qm shutdown "$_vmid"
                 else
-                    _out=$(pct shutdown "$_vmid" 2>&1)
-                fi
-                if [ $? -eq 0 ]; then
-                    _PX_MSG="✔ 정상 종료(shutdown) 요청: ${_type}/${_vmid} (${_nm})"
-                else
-                    _PX_MSG="✖ 종료 실패: ${_out}"
+                    _px_run_power "정상 종료(shutdown)" "$_tgt" pct shutdown "$_vmid"
                 fi
             else
                 if [ "$_PX_HAS_PVESH" = "1" ]; then
-                    _out=$(pvesh create "${_path}/status/start" 2>&1)
+                    _px_run_power "시작(start)" "$_tgt" pvesh create "${_path}/status/start"
                 elif [ "$_type" = "qemu" ]; then
-                    _out=$(qm start "$_vmid" 2>&1)
+                    _px_run_power "시작(start)" "$_tgt" qm start "$_vmid"
                 else
-                    _out=$(pct start "$_vmid" 2>&1)
-                fi
-                if [ $? -eq 0 ]; then
-                    _PX_MSG="✔ 시작(start) 요청 완료: ${_type}/${_vmid} (${_nm})"
-                else
-                    _PX_MSG="✖ 시작 실패: ${_out}"
+                    _px_run_power "시작(start)" "$_tgt" pct start "$_vmid"
                 fi
             fi
-            sleep 1
             _px_load_summary; _px_load_tab; _px_build_view
             ;;
 
@@ -19275,14 +19293,14 @@ _px_vm_action() {
             _px_p '\033[1;31m⚠ 강제 중지 (Hard Stop): %s/%s (%s)\033[0m\n' "$_type" "$_vmid" "$_nm"
             read -p "정말 강제 중지할까요? [y/N]: " _ans </dev/tty
             if printf '%s' "$_ans" | grep -qE '^[Yy]$'; then
+                local _tgt="${_type}/${_vmid} (${_nm})"
                 if [ "$_PX_HAS_PVESH" = "1" ]; then
-                    pvesh create "${_path}/status/stop" >/dev/null 2>&1 && _PX_MSG="✔ 강제 중지 완료: ${_vmid}" || _PX_MSG="✖ 강제 중지 실패: ${_vmid}"
+                    _px_run_power "강제 중지(stop)" "$_tgt" pvesh create "${_path}/status/stop"
                 elif [ "$_type" = "qemu" ]; then
-                    qm stop "$_vmid" >/dev/null 2>&1 && _PX_MSG="✔ 강제 중지 완료: ${_vmid}" || _PX_MSG="✖ 강제 중지 실패: ${_vmid}"
+                    _px_run_power "강제 중지(stop)" "$_tgt" qm stop "$_vmid"
                 else
-                    pct stop "$_vmid" >/dev/null 2>&1 && _PX_MSG="✔ 강제 중지 완료: ${_vmid}" || _PX_MSG="✖ 강제 중지 실패: ${_vmid}"
+                    _px_run_power "강제 중지(stop)" "$_tgt" pct stop "$_vmid"
                 fi
-                sleep 1
                 _px_load_summary; _px_load_tab; _px_build_view
             fi
             ;;
@@ -19292,14 +19310,14 @@ _px_vm_action() {
             _px_p '\033[1;36m◈ 재부팅 확인: %s/%s (%s)\033[0m\n' "$_type" "$_vmid" "$_nm"
             read -p "재부팅할까요? [y/N]: " _ans </dev/tty
             if printf '%s' "$_ans" | grep -qE '^[Yy]$'; then
+                local _tgt="${_type}/${_vmid} (${_nm})"
                 if [ "$_PX_HAS_PVESH" = "1" ]; then
-                    pvesh create "${_path}/status/reboot" >/dev/null 2>&1 && _PX_MSG="✔ 재부팅 요청: ${_vmid}" || _PX_MSG="✖ 재부팅 실패: ${_vmid}"
+                    _px_run_power "재부팅(reboot)" "$_tgt" pvesh create "${_path}/status/reboot"
                 elif [ "$_type" = "qemu" ]; then
-                    qm reboot "$_vmid" >/dev/null 2>&1 && _PX_MSG="✔ 재부팅 요청: ${_vmid}" || _PX_MSG="✖ 재부팅 실패: ${_vmid}"
+                    _px_run_power "재부팅(reboot)" "$_tgt" qm reboot "$_vmid"
                 else
-                    pct reboot "$_vmid" >/dev/null 2>&1 && _PX_MSG="✔ 재부팅 요청: ${_vmid}" || _PX_MSG="✖ 재부팅 실패: ${_vmid}"
+                    _px_run_power "재부팅(reboot)" "$_tgt" pct reboot "$_vmid"
                 fi
-                sleep 1
                 _px_load_summary; _px_load_tab; _px_build_view
             fi
             ;;
