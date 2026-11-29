@@ -1602,7 +1602,7 @@ _get_term_size() {
     case "$_TS_COLS" in [1-9][0-9]*) ;; *) _TS_COLS=120 ;; esac
 }
 
-# 동적 UI 프레임 너비/구분선 캐시 (80컬럼 고정 탈피, 최소 60 ~ 최대 120컬럼)
+# 동적 UI 프레임 너비/구분선 캐시 (최소 60 ~ 최대 92컬럼, 컴팩트 밸런스)
 _UI_CACHE_KEY=""
 _UI_W=80
 _UI_DLINE=""
@@ -1615,8 +1615,8 @@ _ui_sync_frame() {
         _cols="${_TS_COLS:-80}"
     fi
     _w="$_cols"
-    if [ "$_w" -gt 126 ]; then
-        _w=120
+    if [ "$_w" -gt 98 ]; then
+        _w=92
     elif [ "$_w" -gt 66 ]; then
         _w=$((_w - 6))
     elif [ "$_w" -lt 60 ]; then
