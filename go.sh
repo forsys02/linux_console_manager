@@ -9121,20 +9121,185 @@ for ((i = 1; i <= 10; i++)); do eval "awknr${i}() { awk 'NR >= '$i' '; }"; done
 # 특정열이 없을경우 버그 나는것 수정
 for ((i = 1; i <= 10; i++)); do eval "awknf${i}() { awk '{if (NF >= $i) print substr(\$0, index(\$0,\$$i))}' ; }"; done
 
-# ssh handshake 과정중 오류로 접속이 안될때 ~/ssh/.config 에 설정후 재접속
-# 정상 접속이 안될때만 함수 이용하여 접속 // 오히려 정상접속일 경우에는 output 변수관련 멈춤 발생
+# [공용] 로컬 OpenSSH 클라이언트가 지원하는 알고리즘만 교집합 필터링 (OpenSSH 10.x ssh-dss 제거 등 자동 대응)
+_go_ssh_filter_algos() {
+    local _kind="$1" _cands="$2" _avail _out="" _item _OLDIFS
+    _avail="$(ssh -Q "$_kind" 2>/dev/null)"
+    [ -z "$_avail" ] && return 0
+    _OLDIFS="$IFS"
+    IFS=','
+    for _item in $_cands; do
+        [ -z "$_item" ] && continue
+        if printf '%s\n' "$_avail" | grep -qxF "$_item"; then
+            _out="${_out:+${_out},}${_item}"
+        fi
+    done
+    IFS="$_OLDIFS"
+    printf '%s' "$_out"
+}
 
-sshre() {
-    output=$(ssh "$@" 2>&1)
-    if echo "$output" | grep -q "no matching host key type found"; then
-        algorithms=$(echo "$output" | sed -n 's/.*Their offer: //p' | tr -d '\r' | sed 's/ /,/g' | head -n1)
-        printf "Host %s\n    HostKeyAlgorithms +%s\n    PubkeyAcceptedKeyTypes +ssh-rsa\n" "$1" "$algorithms" | tee -a "$HOME/.ssh/config" >/dev/null
-        echo "HostKey config saved, reconnecting..."
+# [공용] 세대별 OpenSSH 호환 옵션 배열 생성 (_GO_SSH_OPTS 전역 배열에 저장)
+# - level: modern | legacy | ultra (korea.srt.py _sshc_compat_opts 이식 + OpenSSH 10.x 호환)
+_go_ssh_compat_opts() {
+    local _level="${1:-modern}"
+    _GO_SSH_OPTS=()
+    [ "$_level" = "modern" ] && return 0
+
+    local _ver _maj _min _pub_opt="PubkeyAcceptedKeyTypes"
+    _ver="$(ssh -V 2>&1)"
+    _maj="$(printf '%s' "$_ver" | sed -n 's/.*OpenSSH[ _-]*\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1/p' | head -n1)"
+    _min="$(printf '%s' "$_ver" | sed -n 's/.*OpenSSH[ _-]*\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\2/p' | head -n1)"
+    if [ -n "$_maj" ] && [ -n "$_min" ]; then
+        if [ "$_maj" -gt 8 ] || { [ "$_maj" -eq 8 ] && [ "$_min" -ge 5 ]; }; then
+            _pub_opt="PubkeyAcceptedAlgorithms"
+        fi
+    fi
+
+    local _key_cands _kex_cands _ciph_cands _mac_cands _key _kex _ciph _mac
+    if [ "$_level" = "legacy" ]; then
+        _key_cands="ssh-rsa,ssh-dss,rsa-sha2-256,rsa-sha2-512"
+        _kex_cands="diffie-hellman-group-exchange-sha1,diffie-hellman-group-exchange-sha256,diffie-hellman-group14-sha1,diffie-hellman-group14-sha256,diffie-hellman-group1-sha1,ecdh-sha2-nistp256,curve25519-sha256"
+        _ciph_cands="aes128-cbc,3des-cbc,aes192-cbc,aes256-cbc"
+        _mac_cands="hmac-sha1,hmac-md5,hmac-sha1-96,hmac-md5-96"
+    else
+        _key_cands="ssh-rsa,ssh-dss,rsa-sha2-256,rsa-sha2-512"
+        _kex_cands="diffie-hellman-group1-sha1,diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1,diffie-hellman-group-exchange-sha256,diffie-hellman-group14-sha256,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,curve25519-sha256"
+        _ciph_cands="3des-cbc,aes128-cbc,aes192-cbc,aes256-cbc,aes128-ctr,aes256-ctr"
+        _mac_cands="hmac-sha1,hmac-md5,hmac-sha1-96,hmac-md5-96,hmac-sha2-256,umac-64@openssh.com"
+    fi
+
+    _key="$(_go_ssh_filter_algos key "$_key_cands")"
+    _kex="$(_go_ssh_filter_algos kex "$_kex_cands")"
+    _ciph="$(_go_ssh_filter_algos cipher "$_ciph_cands")"
+    _mac="$(_go_ssh_filter_algos mac "$_mac_cands")"
+
+    if [ -n "$_key" ]; then
+        _GO_SSH_OPTS[${#_GO_SSH_OPTS[@]}]="-o"; _GO_SSH_OPTS[${#_GO_SSH_OPTS[@]}]="${_pub_opt}=+${_key}"
+        _GO_SSH_OPTS[${#_GO_SSH_OPTS[@]}]="-o"; _GO_SSH_OPTS[${#_GO_SSH_OPTS[@]}]="HostKeyAlgorithms=+${_key}"
+    fi
+    if [ -n "$_kex" ]; then
+        _GO_SSH_OPTS[${#_GO_SSH_OPTS[@]}]="-o"; _GO_SSH_OPTS[${#_GO_SSH_OPTS[@]}]="KexAlgorithms=+${_kex}"
+    fi
+    if [ -n "$_ciph" ]; then
+        _GO_SSH_OPTS[${#_GO_SSH_OPTS[@]}]="-o"; _GO_SSH_OPTS[${#_GO_SSH_OPTS[@]}]="Ciphers=+${_ciph}"
+    fi
+    if [ -n "$_mac" ]; then
+        _GO_SSH_OPTS[${#_GO_SSH_OPTS[@]}]="-o"; _GO_SSH_OPTS[${#_GO_SSH_OPTS[@]}]="MACs=+${_mac}"
+    fi
+}
+
+# [공용] modern -> legacy -> ultra 3단계 SSH 자동 네고 프로브
+# - 인자: ssh 대상 인자들 (예: -p 22 root@210.118.193.176)
+# - 결과: _GO_SSH_LEVEL ("modern"|"legacy"|"ultra"), _GO_SSH_OPTS 배열 채움
+_go_ssh_negotiate() {
+    _GO_SSH_LEVEL="modern"
+    _GO_SSH_OPTS=()
+    local _lvl _out _rc
+    for _lvl in modern legacy ultra; do
+        _go_ssh_compat_opts "$_lvl"
+        _out="$(ssh "${_GO_SSH_OPTS[@]}" \
+            -o BatchMode=yes \
+            -o NumberOfPasswordPrompts=0 \
+            -o ConnectTimeout=5 \
+            -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null \
+            "$@" true 2>&1)"
+        _rc=$?
+        if [ "$_rc" -eq 0 ]; then
+            _GO_SSH_LEVEL="$_lvl"
+            return 0
+        fi
+        if printf '%s' "$_out" | grep -qiE 'Unable to negotiate|no matching key exchange|no matching host key|no matching cipher|no matching MAC|no mutual signature|bad configuration option|Unsupported'; then
+            continue
+        fi
+        # 핸드셰이크 통과 (Permission denied 등 인증 단계 진입) -> 현재 레벨 확정
+        _GO_SSH_LEVEL="$_lvl"
+        return 0
+    done
+    _GO_SSH_LEVEL="ultra"
+    _go_ssh_compat_opts "ultra"
+    return 1
+}
+
+# [공용] 올드리눅스~최신 자동 네고 SSH 접속 래퍼 (smartssh)
+smartssh() {
+    if [ $# -eq 0 ]; then
+        echo "Usage: smartssh [ssh_options...] [user@]host [command]"
+        return 1
+    fi
+    # 프로브용 타겟 인자만 추출 (원격 command 제외)
+    local -a _probe_args
+    _probe_args=()
+    local _expect_val=0 _got_host=0 _arg
+    for _arg in "$@"; do
+        if [ "$_expect_val" -eq 1 ]; then
+            _probe_args[${#_probe_args[@]}]="$_arg"
+            _expect_val=0
+            continue
+        fi
+        if [ "$_got_host" -eq 1 ]; then
+            break
+        fi
+        case "$_arg" in
+            -p|-i|-l|-o|-F|-b|-c|-D|-e|-I|-J|-L|-m|-O|-Q|-R|-S|-W|-w)
+                _probe_args[${#_probe_args[@]}]="$_arg"
+                _expect_val=1
+                ;;
+            -*)
+                _probe_args[${#_probe_args[@]}]="$_arg"
+                ;;
+            *)
+                _probe_args[${#_probe_args[@]}]="$_arg"
+                _got_host=1
+                ;;
+        esac
+    done
+    [ ${#_probe_args[@]} -gt 0 ] && _go_ssh_negotiate "${_probe_args[@]}"
+    if [ "$_GO_SSH_LEVEL" != "modern" ] && [ ${#_GO_SSH_OPTS[@]} -gt 0 ]; then
+        printf '\033[1;33m  🧬 [SSH 자동 네고] 레거시 서버 감지 (%s 모드 적용 · TERM=xterm)\033[0m\n' "$_GO_SSH_LEVEL"
+        TERM=xterm ssh "${_GO_SSH_OPTS[@]}" "$@"
+    else
         ssh "$@"
-    elif echo "$output" | grep -q "no matching key exchange method found"; then
-        algorithms=$(echo "$output" | sed -n 's/.*Their offer: //p' | tr -d '\r' | sed 's/ /,/g' | head -n1)
-        printf "Host %s\n    KexAlgorithms +%s\n" "$1" "$algorithms" | tee -a "$HOME/.ssh/config" >/dev/null
-        echo "Kex config saved, reconnecting..."
+    fi
+}
+
+# ssh handshake 자동 네고 및 ~/.ssh/config 저장 후 접속
+sshre() {
+    if [ $# -eq 0 ]; then
+        echo "Usage: sshre [ssh_options...] [user@]host"
+        return 1
+    fi
+    _go_ssh_negotiate "$@"
+    if [ "$_GO_SSH_LEVEL" != "modern" ] && [ ${#_GO_SSH_OPTS[@]} -gt 0 ]; then
+        local _h="" _a _skip=0
+        for _a in "$@"; do
+            if [ "$_skip" -eq 1 ]; then _skip=0; continue; fi
+            case "$_a" in
+                -p|-i|-l|-o|-F|-b|-c|-D|-e|-I|-J|-L|-m|-O|-Q|-R|-S|-W|-w) _skip=1 ;;
+                -*) ;;
+                *) _h="${_a#*@}"; break ;;
+            esac
+        done
+        if [ -n "$_h" ]; then
+            mkdir -p "$HOME/.ssh" 2>/dev/null
+            if ! grep -qE "^[[:space:]]*Host[[:space:]]+${_h}([[:space:]]|$)" "$HOME/.ssh/config" 2>/dev/null; then
+                {
+                    printf "\nHost %s\n" "$_h"
+                    local _idx=0
+                    while [ "$_idx" -lt ${#_GO_SSH_OPTS[@]} ]; do
+                        if [ "${_GO_SSH_OPTS[$_idx]}" = "-o" ]; then
+                            _idx=$((_idx + 1))
+                            printf "    %s\n" "$(printf '%s' "${_GO_SSH_OPTS[$_idx]}" | sed 's/=/ /')"
+                        fi
+                        _idx=$((_idx + 1))
+                    done
+                } >> "$HOME/.ssh/config"
+                chmod 600 "$HOME/.ssh/config" 2>/dev/null
+                printf '\033[1;32m  ✔ ~/.ssh/config 에 %s 레거시(%s) 네고 설정 저장 완료!\033[0m\n' "$_h" "$_GO_SSH_LEVEL"
+            fi
+        fi
+        TERM=xterm ssh "${_GO_SSH_OPTS[@]}" "$@"
+    else
         ssh "$@"
     fi
 }
@@ -9145,7 +9310,10 @@ idpw() {
     pw="$2"
     host="${3:-$HOSTNAME}"
     port="${4:-22}"
-    { expect -c "set timeout 3;log_user 0; spawn ssh -p $port -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=QUIET $id@$host; expect -re \"password:\" { sleep 0.2 ; send \"$pw\r\" } -re \"key fingerprint\" { sleep 0.2 ; send \"yes\r\" ; expect -re \"password:\" ; sleep 0.2 ; send \"$pw\r\" }; expect \"*Last login*\" { exit 0 } \"*Welcome to *\" { exit 0 } timeout { exit 1 } eof { exit 1 };"; }
+    _go_ssh_negotiate -p "$port" "$id@$host"
+    local _compat_str=""
+    [ ${#_GO_SSH_OPTS[@]} -gt 0 ] && _compat_str="${_GO_SSH_OPTS[*]}"
+    { expect -c "set timeout 3;log_user 0; spawn ssh $_compat_str -p $port -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=QUIET $id@$host; expect -re \"password:\" { sleep 0.2 ; send \"$pw\r\" } -re \"key fingerprint\" { sleep 0.2 ; send \"yes\r\" ; expect -re \"password:\" ; sleep 0.2 ; send \"$pw\r\" }; expect \"*Last login*\" { exit 0 } \"*Welcome to *\" { exit 0 } timeout { exit 1 } eof { exit 1 };"; }
     [ $? == "0" ] && echo -e "\e[1;36m>>> ID: $id PW: $pw HOST: $host Success!!! \e[0m" || echo -e "\e[1;31m>>> ID: $id PW: $pw HOST:$host FAIL !!! \e[0m"
 }
 
@@ -9325,7 +9493,7 @@ qssh() {
     fi
 
     echo "[4] SSH connecting to $user@$ip ..."
-    ssh "$user@$ip"
+    smartssh "$user@$ip"
     local code=$?
     echo "--- SSH session ended with code $code. ---"
     echo "=============================================="
@@ -9434,10 +9602,18 @@ assh() {
     fi
     echo "Client locale charmap: $client_charmap"
 
+    # --- 1.5. Auto-negotiate SSH compat options (modern -> legacy -> ultra) ---
+    _go_ssh_negotiate -p "$port" "$id@$host"
+    local _assh_compat=""
+    if [ "$_GO_SSH_LEVEL" != "modern" ] && [ ${#_GO_SSH_OPTS[@]} -gt 0 ]; then
+        _assh_compat="${_GO_SSH_OPTS[*]}"
+        echo "🧬 Legacy SSH detected ($_GO_SSH_LEVEL mode applied)"
+    fi
+
     # --- 2. Detect Server Locale ---
     local remote_cmd_path="/usr/bin/locale"
     local remote_cmd_arg="charmap"
-    detect_ssh_cmd="ssh -p $port -o PreferredAuthentications=password -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR $id@$host $remote_cmd_path $remote_cmd_arg"
+    detect_ssh_cmd="ssh $_assh_compat -p $port -o PreferredAuthentications=password -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR $id@$host $remote_cmd_path $remote_cmd_arg"
 
     echo "Attempting to detect server locale for $id@$host:$port..."
 
@@ -9522,7 +9698,7 @@ assh() {
     fi
 
     # --- 4. Construct Final SSH Command ---
-    local final_ssh_base_cmd="ssh -tt -p $port -o PreferredAuthentications=password -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=QUIET $id@$host"
+    local final_ssh_base_cmd="ssh $_assh_compat -tt -p $port -o PreferredAuthentications=password -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=QUIET $id@$host"
     local final_ssh_cmd
 
     if [[ $use_luit == "true" ]]; then
