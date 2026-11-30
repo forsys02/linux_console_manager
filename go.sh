@@ -21070,18 +21070,34 @@ update() {
     savescut && GO_ALLOW_REEXEC=1 exec bash "$gofile" ${scut:+"$scut"}
 }
 
-# install — install 실패 시에만 인덱스 갱신(update) 후 1회 재시도 ⚡
-# [규칙] 매번 update 하지 않고 실패 시에만 갱신 (신규 VM/CT "Unable to locate package" 대응)
+# 패키지 "미발견" 오류만 판별 (이미 설치됨·락·의존성·네트워크 실패는 제외)
+_go_pkg_not_found() {
+    printf '%s' "$1" | grep -qiE 'Unable to locate package|has no installation candidate|is not available|No package .* available|No match for argument|Unable to find a match|Could not find package'
+}
+
+# install — 패키지를 못 찾을 때만 인덱스 갱신(update) 후 1회 재시도 ⚡
+# [규칙] 이미 설치된 패키지·기타 실패(락/의존성/네트워크)에서는 update 하지 않음
 yyay() {
     [[ " $* " == *" Cancel "* ]] && echo "Canceled... " && return 1
 
+    local _out
     command -v yum >/dev/null 2>&1 && yum="yum" || yum="apt"
     while [ $# -gt 0 ]; do
-        $yum install -y "$1" || {
-            # install 실패 시에만 갱신 → 재시도
-            [ "$yum" = "apt" ] && { echo "   ⏳ install 실패 - apt 인덱스 갱신 후 재시도..."; apt-get update -qq >/dev/null 2>&1; }
-            $yum install -y "$1"
-        }
+        if _out=$($yum install -y "$1" 2>&1); then
+            printf '%s\n' "$_out"
+        else
+            printf '%s\n' "$_out"
+            if _go_pkg_not_found "$_out"; then
+                if [ "$yum" = "apt" ]; then
+                    echo "   ⏳ 패키지 미발견 - apt 인덱스 갱신 후 재시도..."
+                    apt-get update -qq >/dev/null 2>&1
+                else
+                    echo "   ⏳ 패키지 미발견 - 패키지 캐시 갱신 후 재시도..."
+                    $yum makecache -q >/dev/null 2>&1
+                fi
+                $yum install -y "$1"
+            fi
+        fi
         shift
     done
 }
@@ -21092,14 +21108,23 @@ aptupup() {
 }
 aptupd() { apt update -y; }
 aptupg() { apt upgrade -y; }
-ay() { command -v apt >/dev/null 2>&1 && while [ $# -gt 0 ]; do
-    apt install -y "$1" || {
-        echo "   ⏳ install 실패 - apt 인덱스 갱신 후 재시도..."
-        apt-get update -qq >/dev/null 2>&1
-        apt install -y "$1"
-    }
-    shift
-done; }
+ay() {
+    command -v apt >/dev/null 2>&1 || return 1
+    local _out
+    while [ $# -gt 0 ]; do
+        if _out=$(apt install -y "$1" 2>&1); then
+            printf '%s\n' "$_out"
+        else
+            printf '%s\n' "$_out"
+            if _go_pkg_not_found "$_out"; then
+                echo "   ⏳ 패키지 미발견 - apt 인덱스 갱신 후 재시도..."
+                apt-get update -qq >/dev/null 2>&1
+                apt install -y "$1"
+            fi
+        fi
+        shift
+    done
+}
 yy() { command -v yum >/dev/null 2>&1 && while [ $# -gt 0 ]; do
     yum install -y $1
     shift
