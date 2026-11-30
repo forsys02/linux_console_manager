@@ -20770,44 +20770,43 @@ _btui_render() {
 }
 
 # 같은 화면에서 커서/패널만 바뀐 경우: 변경된 2줄 + 하단 상세/상태/단축키만 재그리기 (초고속 무깜빡임)
+# [규칙] 2-pane 델타 렌더에서는 '한쪽 셀만' 갱신하면 반대쪽 셀의 기존 내용이 \033[K 로 지워진다.
+# 따라서 변경된 화면 행 한 줄을 좌/우 셀 '둘 다' 다시 그린다 (_dim=1 이면 이전 커서 행이라 활성 표시 제거).
 _btui_render_row_at() {
-    local _scr_row="$1" _side="$2" _idx="$3" _cur="$4" _lw="$5" _rw="$6" _b_vv="$7" _is_old="${8:-0}"
-    local _mark="" _col="" _txt="" _label=""
-    if [ "$_side" = "L" ]; then
-        [ "$_idx" -lt "$_BTUI_L_CNT" ] || return 0
-        _label="${_BTUI_L_LABELS[$_idx]}"
-        if [ "$_is_old" = "1" ]; then
-            _mark="* "; _col='\033[1;36m'
-        elif [ "$_BTUI_PANE" = "0" ] && [ "$_idx" -eq "$_cur" ]; then
-            _mark="> "; _col='\033[1;46;30m'
-        elif [ "$_idx" -eq "$_cur" ]; then
-            _mark="* "; _col='\033[1;36m'
-        else
-            _mark="  "; _col='\033[0;37m'
+    local _scr_row="$1" _row_off="$2" _lw="$3" _rw="$4" _b_vv="$5" _dim="${6:-0}"
+    local _li=$((_BTUI_TOP_L + _row_off)) _ri=$((_BTUI_TOP_R + _row_off))
+    local _lmark="  " _lcol='\033[0;37m' _rmark="  " _rcol='\033[0;37m'
+    local _ltxt="" _rtxt=""
+
+    if [ "$_li" -ge 0 ] && [ "$_li" -lt "$_BTUI_L_CNT" ]; then
+        if [ "$_dim" = "1" ]; then
+            _lmark="* "; _lcol='\033[1;36m'
+        elif [ "$_BTUI_PANE" = "0" ] && [ "$_li" -eq "$_BTUI_CUR_L" ]; then
+            _lmark="> "; _lcol='\033[1;46;30m'
+        elif [ "$_li" -eq "$_BTUI_CUR_L" ]; then
+            _lmark="* "; _lcol='\033[1;36m'
         fi
-        _txt="$(_btui_fit_cell "${_mark}${_label}" "$_lw")"
+        _ltxt="$(_btui_fit_cell "${_lmark}${_BTUI_L_LABELS[$_li]}" "$_lw")"
     else
-        [ "$_idx" -lt "$_BTUI_R_CNT" ] || return 0
-        _label="${_BTUI_R_LABELS[$_idx]}"
-        if [ "$_is_old" = "1" ]; then
-            _mark="* "; _col='\033[1;35m'
-        elif [ "$_BTUI_PANE" = "1" ] && [ "$_idx" -eq "$_cur" ]; then
-            _mark="> "; _col='\033[1;45;37m'
-        elif [ "$_idx" -eq "$_cur" ]; then
-            _mark="* "; _col='\033[1;35m'
-        else
-            _mark="  "; _col='\033[0;37m'
-        fi
-        _txt="$(_btui_fit_cell "${_mark}${_label}" "$_rw")"
+        _ltxt="$(_btui_repeat ' ' "$_lw")"
     fi
+
+    if [ "$_ri" -ge 0 ] && [ "$_ri" -lt "$_BTUI_R_CNT" ]; then
+        if [ "$_dim" = "1" ]; then
+            _rmark="* "; _rcol='\033[1;35m'
+        elif [ "$_BTUI_PANE" = "1" ] && [ "$_ri" -eq "$_BTUI_CUR_R" ]; then
+            _rmark="> "; _rcol='\033[1;45;37m'
+        elif [ "$_ri" -eq "$_BTUI_CUR_R" ]; then
+            _rmark="* "; _rcol='\033[1;35m'
+        fi
+        _rtxt="$(_btui_fit_cell "${_rmark}${_BTUI_R_LABELS[$_ri]}" "$_rw")"
+    else
+        _rtxt="$(_btui_repeat ' ' "$_rw")"
+    fi
+
     printf '\033[%d;1H' "$_scr_row"
-    if [ "$_side" = "L" ]; then
-        _btui_p '\033[1;36m%s\033[0m'"${_col}"'%s\033[0m\033[1;36m%s\033[0m\033[0;37m%s\033[0m\033[1;36m%s\033[0m\n' \
-            "$_b_vv" "$_txt" "$_b_vv" "$(_btui_repeat ' ' "$_rw")" "$_b_vv"
-    else
-        _btui_p '\033[1;36m%s\033[0m\033[0;37m%s\033[0m\033[1;36m%s\033[0m'"${_col}"'%s\033[0m\033[1;36m%s\033[0m\n' \
-            "$_b_vv" "$(_btui_repeat ' ' "$_lw")" "$_b_vv" "$_txt" "$_b_vv"
-    fi
+    _btui_p '\033[1;36m%s\033[0m'"${_lcol}"'%s\033[0m\033[1;36m%s\033[0m'"${_rcol}"'%s\033[0m\033[1;36m%s\033[0m\n' \
+        "$_b_vv" "$_ltxt" "$_b_vv" "$_rtxt" "$_b_vv"
 }
 
 _btui_render_detail_at() {
@@ -20850,19 +20849,21 @@ _btui_render_delta() {
     [ "${_BTUI_ENC:-utf8}" = "euckr" ] && _b_v="|"
     # 상단 5줄(테두리/헤더/구분/패널타이틀/구분) 다음부터 목록 → 목록 시작 6행
     local _list_start=6
-    local _old_l_row=$((_list_start + ${_BTUI_LAST_CUR_L:-0} - ${_BTUI_LAST_TOP_L:-0}))
-    local _new_l_row=$((_list_start + $_BTUI_CUR_L - $_BTUI_TOP_L))
-    local _old_r_row=$((_list_start + ${_BTUI_LAST_CUR_R:-0} - ${_BTUI_LAST_TOP_R:-0}))
-    local _new_r_row=$((_list_start + $_BTUI_CUR_R - $_BTUI_TOP_R))
-
-    if [ "${_BTUI_LAST_PANE:-0}" = "0" ]; then
-        [ "${_BTUI_LAST_CUR_L:-0}" -ge 0 ] 2>/dev/null && \
-            _btui_render_row_at "$_old_l_row" L "${_BTUI_LAST_CUR_L:-0}" "${_BTUI_LAST_CUR_L:-0}" "$_lw" "$_rw" "$_b_v" 1
-        _btui_render_row_at "$_new_l_row" L "$_BTUI_CUR_L" "$_BTUI_CUR_L" "$_lw" "$_rw" "$_b_v"
+    local _old_off=0 _new_off=0
+    if [ "$_BTUI_PANE" = "0" ]; then
+        _old_off=$(( ${_BTUI_LAST_CUR_L:-0} - ${_BTUI_LAST_TOP_L:-0} ))
+        _new_off=$(( _BTUI_CUR_L - _BTUI_TOP_L ))
     else
-        [ "${_BTUI_LAST_CUR_R:-0}" -ge 0 ] 2>/dev/null && \
-            _btui_render_row_at "$_old_r_row" R "${_BTUI_LAST_CUR_R:-0}" "${_BTUI_LAST_CUR_R:-0}" "$_lw" "$_rw" "$_b_v" 1
-        _btui_render_row_at "$_new_r_row" R "$_BTUI_CUR_R" "$_BTUI_CUR_R" "$_lw" "$_rw" "$_b_v"
+        _old_off=$(( ${_BTUI_LAST_CUR_R:-0} - ${_BTUI_LAST_TOP_R:-0} ))
+        _new_off=$(( _BTUI_CUR_R - _BTUI_TOP_R ))
+    fi
+
+    # 좌/우 '둘 다' 다시 그려 반대 패널 항목이 \033[K 로 지워지는 문제 방지
+    if [ "$_old_off" -ge 0 ] && [ "$_old_off" -lt "$_vph" ]; then
+        _btui_render_row_at "$((_list_start + _old_off))" "$_old_off" "$_lw" "$_rw" "$_b_v" 1
+    fi
+    if [ "$_new_off" -ge 0 ] && [ "$_new_off" -lt "$_vph" ]; then
+        _btui_render_row_at "$((_list_start + _new_off))" "$_new_off" "$_lw" "$_rw" "$_b_v" 0
     fi
 
     local _detail_row=$((_list_start + _vph))
