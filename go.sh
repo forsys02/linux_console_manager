@@ -20027,6 +20027,847 @@ pxms() {
     printf '\n'
 }
 
+# ==============================================================================
+# 통합 로컬/원격 백업 스튜디오 TUI: backup_tui (2-Pane Backup Studio)
+# - 좌측 패널: 로컬 백업 ([lb] backups.cfg, rsync 증분/시간별/미러링, MySQL 덤프, 패키지)
+# - 우측 패널: 원격 백업 ([lb]/[rb] rsync/lftp 원격, ncp/ncpr/ncpzip/ncpzipupdate, 모니터링/속도제한)
+# - 방향키/Tab 좌우 패널 전환, 항목별 변수 대화형 입력, 실행 전 명령 미리보기+확인, screen 연동
+# - Bash 3.x+ 및 UTF-8/EUC-KR 호환, 메뉴 단축키([lb]/[rb])와 함수명 분리(무한루프 방지)
+# ==============================================================================
+
+_btui_p() {
+    local _fmt="$1"
+    shift
+    if [ "${_BTUI_ENC:-utf8}" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
+        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+    else
+        printf "$_fmt" "$@"
+    fi
+}
+
+_btui_tr() {
+    if [ "${GOLANG:-kr}" = "en" ]; then
+        printf '%s' "$2"
+    else
+        printf '%s' "$1"
+    fi
+}
+
+# UTF-8 문자열을 터미널 표시 폭(한글/CJK=2칸, ASCII/박스문자=1칸)에 맞춰 자르고 우측 패딩
+_btui_fit_cell() {
+    local _str="$1" _maxw="$2"
+    [ -z "$_maxw" ] || [ "$_maxw" -lt 1 ] && _maxw=1
+    printf '%s' "$_str" | LC_ALL=C awk -v maxw="$_maxw" '
+    function byte_val(ch) {
+        return ord[ch]
+    }
+    BEGIN {
+        for (i = 0; i < 256; i++) ord[sprintf("%c", i)] = i
+    }
+    {
+        s = $0
+        n = length(s)
+        i = 1
+        w = 0
+        out = ""
+        trunc = 0
+        # 1차 패스: 문자별(UTF-8 시퀀스별) 폭 계산
+        cnt = 0
+        while (i <= n) {
+            b1 = byte_val(substr(s, i, 1))
+            if (b1 < 128) {
+                clen = 1; cw = 1
+            } else if (b1 >= 192 && b1 < 224) {
+                clen = 2; cw = 1
+            } else if (b1 >= 224 && b1 < 240) {
+                clen = 3
+                b2 = (i + 1 <= n) ? byte_val(substr(s, i + 1, 1)) : 0
+                # E2 80..9F (화살표/박스선/기호) 는 1칸, 한글/CJK/전각(E3..EF)은 2칸
+                if (b1 == 226 && b2 >= 128 && b2 <= 159) cw = 1
+                else cw = 2
+            } else if (b1 >= 240) {
+                clen = 4; cw = 2
+            } else {
+                clen = 1; cw = 1
+            }
+            if (i + clen - 1 > n) clen = n - i + 1
+            cnt++
+            ch_arr[cnt] = substr(s, i, clen)
+            cw_arr[cnt] = cw
+            w += cw
+            i += clen
+        }
+        if (w <= maxw) {
+            out = s
+            pad = maxw - w
+        } else {
+            limit = (maxw > 2) ? (maxw - 2) : maxw
+            cw_sum = 0
+            out = ""
+            for (k = 1; k <= cnt; k++) {
+                if (cw_sum + cw_arr[k] > limit) break
+                out = out ch_arr[k]
+                cw_sum += cw_arr[k]
+            }
+            if (maxw > 2) {
+                out = out ".."
+                cw_sum += 2
+            }
+            pad = maxw - cw_sum
+        }
+        for (p = 0; p < pad; p++) out = out " "
+        printf "%s", out
+    }'
+}
+
+_btui_repeat() {
+    local _ch="$1" _n="$2"
+    [ "$_n" -le 0 ] && return 0
+    awk -v c="$_ch" -v n="$_n" 'BEGIN { s=""; for(i=0;i<n;i++) s=s c; printf "%s", s }'
+}
+
+_btui_pause() {
+    tput cnorm 2>/dev/null
+    stty echo 2>/dev/null
+    _btui_p '\n\033[1;33m[%s]\033[0m' "$(_btui_tr '아무 키나 누르면 backup_tui 로 돌아갑니다...' 'Press any key to return to backup_tui...')"
+    IFS= read -rsn1 _ </dev/tty
+}
+
+_btui_init_items() {
+    if [ "${GOLANG:-kr}" = "en" ]; then
+        _BTUI_L_LABELS=(
+            "1. Edit backups.cfg (vi2)"
+            "2. rsync Local Incremental (.bak)"
+            "3. rsync Local Hourly Incr (.bak_wH)"
+            "4. rsync Local 1:1 Mirror (--delete)"
+            "5. MySQL/MariaDB Dump All (Daily)"
+            "6. MySQL/MariaDB Dump All (Weekly)"
+            "7. Install Backup Tools (lftp/rsync)"
+        )
+        _BTUI_L_DESCS=(
+            "Edit /etc/backups.cfg target & exclude configuration in vi2"
+            "Local incremental rsync backup preserving deleted/changed files as .bak"
+            "Local hourly incremental rsync backup with .bak_weekday+hour suffix"
+            "1:1 local mirror sync with --delete (WARNING: deletes extra files in dest)"
+            "Dump all MySQL/MariaDB databases to individual gzip files (YYYYMMDD) + chmod 600"
+            "Dump all MySQL/MariaDB databases with weekly rotating suffix (datetagw) + chmod 600"
+            "Install required backup utilities (lftp and rsync) via yyay"
+        )
+        _BTUI_R_LABELS=(
+            "1. rsync Remote Incr (.bak)"
+            "2. rsync Remote Hourly (.bak_wH)"
+            "3. rsync Remote Mirror (--delete)"
+            "4. lftp FTP Incremental Mirror"
+            "5. lftp FTP 1:1 Mirror (--delete)"
+            "6. ncp Remote Home Select (pipemenu1)"
+            "7. ncp Subdirs Resume Copy (skip)"
+            "8. ncpzip Subdirs Archive (skip)"
+            "9. ncpzipupdate Subdirs Delta Update"
+            "10. ncp Remote -> Local Fast Copy"
+            "11. ncpr Local -> Remote Fast Copy"
+            "12. ncpzip Remote -> Local Archive"
+            "13. ncpzipupdate Remote Delta Direct"
+            "14. Disk I/O & Proc Monitor (dfmonitor)"
+            "15. Network Monitor (bm / bmon)"
+            "16. Throttle TX/RX Speed (wondershaper)"
+        )
+        _BTUI_R_DESCS=(
+            "Compressed remote-to-local incremental rsync preserving old files as .bak"
+            "Compressed remote-to-local hourly incremental rsync (.bak_weekday+hour)"
+            "Compressed local-to-remote 1:1 mirror with --delete (WARNING: destructive)"
+            "Incremental FTP mirror from local folder to remote server via lftp"
+            "Full 1:1 FTP mirror with --delete via lftp (WARNING: deletes remote extras)"
+            "Pick a remote /home or /backup/mysqldump dir via pipemenu1 and copy with ncp (zstd/pv)"
+            "Copy each subdir under remote path via ncp, excluding hidden/patterns; skips existing"
+            "Archive each remote subdir locally (.tar.zst/.tgz) via ncpzip; skips existing archives"
+            "Update changed files only into delta archive using existing .tar.zst/.tgz (ncpzipupdate)"
+            "Direct ncp compressed transfer (zstd/gzip + pv) from remote path to local dir"
+            "Direct ncpr compressed transfer (zstd/gzip + pv) from local path to remote dir"
+            "Direct ncpzip remote directory to local .tar.zst/.tgz archive file"
+            "Direct ncpzipupdate remote changed files against existing local archive"
+            "Live disk usage (df -m) delta and backup process (pv/tar/zstd/rsync) monitor"
+            "Live network interface bandwidth monitor (bmon)"
+            "Limit NIC download/upload bandwidth (Mbps) using wondershaper"
+        )
+    else
+        _BTUI_L_LABELS=(
+            "1. backups.cfg 설정 편집 (vi2)"
+            "2. rsync 로컬 증분 백업 (.bak 보존)"
+            "3. rsync 로컬 시간별 증분 (.bak_요일시)"
+            "4. rsync 로컬 1:1 미러링 (--delete)"
+            "5. MySQL/MariaDB 전체 DB 덤프 (일자별)"
+            "6. MySQL/MariaDB 전체 DB 덤프 (요일순환)"
+            "7. 백업 필수 패키지 설치 (lftp/rsync)"
+        )
+        _BTUI_L_DESCS=(
+            "시스템 백업 대상/제외 폴더 설정 파일(/etc/backups.cfg)을 vi2로 편집합니다"
+            "로컬 디렉토리 증분 백업 (삭제/변경된 파일은 .bak 접미사로 원본 보존)"
+            "로컬 디렉토리 시간별 증분 백업 (.bak_요일시간 접미사로 이력 유지)"
+            "로컬 폴더를 대상 백업 폴더와 1:1 완전 동기화 (주의: --delete로 대상 잉여파일 삭제)"
+            "전체 MySQL/MariaDB DB를 개별 gzip 파일(datetag1)로 덤프 후 chmod 600 적용"
+            "전체 MySQL/MariaDB DB를 요일별 순환 이름(datetagw)으로 덤프 후 chmod 600 적용"
+            "백업 작업에 필요한 lftp 및 rsync 유틸리티 패키지를 설치합니다 (yyay)"
+        )
+        _BTUI_R_LABELS=(
+            "1. rsync 원격 압축 증분 (.bak 보존)"
+            "2. rsync 원격 시간별 증분 (.bak_요일시)"
+            "3. rsync 원격 1:1 미러링 (--delete)"
+            "4. lftp FTP 원격 증분 미러링"
+            "5. lftp FTP 원격 1:1 동기화 (--delete)"
+            "6. ncp 원격 홈폴더 선택 백업"
+            "7. ncp 하위폴더 개별복사 (이어받기)"
+            "8. ncpzip 하위폴더 개별압축 (skip)"
+            "9. ncpzipupdate 하위폴더 변경분 갱신"
+            "10. ncp 원격->로컬 고속압축 복사"
+            "11. ncpr 로컬->원격 고속압축 복사"
+            "12. ncpzip 원격->로컬 압축저장"
+            "13. ncpzipupdate 원격 변경분 직접갱신"
+            "14. 디스크 I/O·프로세스 (dfmonitor)"
+            "15. 네트워크 대역폭 모니터 (bm)"
+            "16. 네트워크 속도제한 (wondershaper)"
+        )
+        _BTUI_R_DESCS=(
+            "원격 서버에서 로컬로 압축 증분 백업 전송 (변경/삭제 파일 .bak 보존)"
+            "원격 서버에서 시간대별 접미사(.bak_요일시)를 붙여 압축 증분 백업 전송"
+            "로컬 폴더를 원격 서버 대상 폴더로 1:1 압축 동기화 (주의: --delete 삭제 포함)"
+            "LFTP를 사용하여 원격 FTP 서버로 로컬 폴더를 증분 미러링 백업합니다"
+            "LFTP를 사용하여 원격 FTP 서버로 1:1 완전 동기화 백업합니다 (주의: --delete)"
+            "원격 /home·mysqldump 경로를 pipemenu1으로 선택 후 ncp(zstd/pv) 고속 백업"
+            "원격 선택 폴더 하위(숨김/제외 제외) 개별 ncp 복사 — 로컬 기존폴더 skip 이어받기"
+            "원격 하위 폴더를 로컬에 계정별 .tar.zst/.tgz 압축 저장 — 기존 파일 skip 지원"
+            "기존 .tar.zst/.tgz 기준 원격 변경 파일만 추가 업데이트 후 0바이트 정리"
+            "원격 경로를 로컬 디렉토리로 ncp(tar+zstd/gzip+pv) 직접 고속 복사"
+            "로컬 경로를 원격 서버 디렉토리로 ncpr(tar+zstd/gzip+pv) 직접 고속 복사"
+            "원격 경로를 로컬 디렉토리에 .tar.zst/.tgz 압축파일로 직접 저장 (ncpzip)"
+            "기존 로컬 압축 백업 이후 원격 변경분만 직접 추가 압축 저장 (ncpzipupdate)"
+            "디스크 용량 변동(df -m) 및 실행 중인 백업 프로세스(pv/tar/zstd/rsync) 실시간 감시"
+            "네트워크 인터페이스별 실시간 송수신 대역폭 모니터링 (bmon)"
+            "선택한 NIC의 다운로드/업로드 대역폭(Mbps)을 wondershaper로 제한합니다"
+        )
+    fi
+    _BTUI_L_CNT=${#_BTUI_L_LABELS[@]}
+    _BTUI_R_CNT=${#_BTUI_R_LABELS[@]}
+}
+
+_btui_prompt() {
+    local _var="$1" _label="$2" _def="$3" _secret="${4:-0}" _val=""
+    tput cnorm 2>/dev/null
+    stty echo 2>/dev/null
+    if [ "$_secret" = "1" ]; then
+        _btui_p '  \033[1;36m%s\033[0m \033[2m[%s]\033[0m: ' "$_label" "$(_btui_tr '숨김입력, q=취소' 'hidden, q=cancel')"
+        IFS= read -rs _val </dev/tty
+        printf '\n'
+    else
+        _btui_p '  \033[1;36m%s\033[0m \033[2m[%s]\033[0m: ' "$_label" "$_def"
+        IFS= read -r _val </dev/tty
+    fi
+    if [ "$_val" = "q" ] || [ "$_val" = "Q" ]; then
+        return 1
+    fi
+    [ -z "$_val" ] && _val="$_def"
+    eval "$_var=\$_val"
+    return 0
+}
+
+_btui_exec_in_screen() {
+    local _sess="$1" _cmd="$2" _tmp_sh="" _tmp_base="${TMPDIR:-/tmp}"
+    if [ "${EUID:-$(id -u 2>/dev/null || echo 1)}" = "0" ]; then
+        mkdir -p /root/tmp 2>/dev/null && chmod 700 /root/tmp 2>/dev/null && _tmp_base="/root/tmp"
+    fi
+    _tmp_sh="$(mktemp "${_tmp_base}/backup_tui_run_XXXXXX.sh")"
+    {
+        printf '#!/usr/bin/env bash\n'
+        printf 'trap '\''rm -f %q'\'' EXIT\n' "$_tmp_sh"
+        declare -f ncp ncpr ncpzip ncpzipupdate get_input bell push push1 realpathf pipemenu pipemenu1 datetag1 datetagw CYN RED RED1 RST explorer dfmonitor bm yyay 2>/dev/null
+        printf '\necho -e "\\033[1;36m[backup_tui screen: %s]\\033[0m"\n' "$_sess"
+        printf '%s\n' "$_cmd"
+        printf '_rc=$?\n'
+        printf 'echo ""\n'
+        printf 'echo -e "\\033[1;33m[backup_tui] %s (exit=$_rc)\\033[0m"\n' "$(_btui_tr '작업이 완료되었습니다. 종료하려면 exit 또는 Ctrl+D를 누르세요.' 'Task finished. Type exit or press Ctrl+D to close screen.')"
+        printf 'exec bash\n'
+    } >"$_tmp_sh"
+    chmod 700 "$_tmp_sh"
+    screen -S "$_sess" bash "$_tmp_sh"
+}
+
+_btui_preview_and_run() {
+    local _title="$1" _cmd="$2" _is_remote_long="${3:-0}" _is_destructive="${4:-0}" _display_cmd="${5:-$2}"
+    local _ans="" _use_scr=0 _sess="" _has_screen=0
+    command -v screen >/dev/null 2>&1 && _has_screen=1
+
+    tput cnorm 2>/dev/null
+    stty echo 2>/dev/null
+    printf '\n'
+    _btui_p '\033[1;34m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n'
+    _btui_p '\033[1;37m◈ %s:\033[0m \033[1;36m%s\033[0m\n' "$(_btui_tr '실행 명령 미리보기' 'Command Preview')" "$_title"
+    if [ "$_is_destructive" = "1" ]; then
+        _btui_p '\033[1;31m⚠ %s\033[0m\n' "$(_btui_tr '주의: --delete 옵션이 포함되어 대상 경로의 잉여 파일이 삭제될 수 있습니다!' 'WARNING: --delete is enabled; extra files in destination may be deleted!')"
+    fi
+    _btui_p '\033[0;33m%s\033[0m\n' "$_display_cmd"
+    _btui_p '\033[1;34m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n'
+
+    if [ "$_is_remote_long" = "1" ]; then
+        if [ -n "${STY:-}" ]; then
+            _btui_p '\033[0;32mℹ %s (%s)\033[0m\n' "$(_btui_tr '이미 screen 세션 내부에서 실행 중입니다' 'Already inside a screen session')" "$STY"
+            _btui_p '%s [y/N]: ' "$(_btui_tr '이 명령을 실행하시겠습니까?' 'Execute this command?')"
+            IFS= read -r _ans </dev/tty
+            case "$_ans" in
+                y|Y) _use_scr=0 ;;
+                *) _BTUI_MSG="$(_btui_tr '실행이 취소되었습니다.' 'Execution cancelled.')"; return 0 ;;
+            esac
+        elif [ "$_has_screen" = "1" ]; then
+            if [ "${_BTUI_USE_SCREEN:-1}" = "1" ]; then
+                _btui_p '%s [\033[1;32ms\033[0m=screen(%s) / y=%s / N=%s]: ' \
+                    "$(_btui_tr '실행 방식 선택' 'Select execution mode')" \
+                    "$(_btui_tr '권장' 'recommended')" \
+                    "$(_btui_tr '직접실행' 'direct')" \
+                    "$(_btui_tr '취소' 'cancel')"
+            else
+                _btui_p '%s [y=%s / s=screen / N=%s]: ' \
+                    "$(_btui_tr '실행 방식 선택' 'Select execution mode')" \
+                    "$(_btui_tr '직접실행' 'direct')" \
+                    "$(_btui_tr '취소' 'cancel')"
+            fi
+            IFS= read -r _ans </dev/tty
+            case "$_ans" in
+                s|S) _use_scr=1 ;;
+                y|Y) _use_scr=0 ;;
+                *) _BTUI_MSG="$(_btui_tr '실행이 취소되었습니다.' 'Execution cancelled.')"; return 0 ;;
+            esac
+        else
+            _btui_p '\033[0;33mℹ %s\033[0m\n' "$(_btui_tr 'screen 이 미설치되어 직접 실행합니다.' 'screen not found; running directly.')"
+            _btui_p '%s [y/N]: ' "$(_btui_tr '이 명령을 실행하시겠습니까?' 'Execute this command?')"
+            IFS= read -r _ans </dev/tty
+            case "$_ans" in
+                y|Y) _use_scr=0 ;;
+                *) _BTUI_MSG="$(_btui_tr '실행이 취소되었습니다.' 'Execution cancelled.')"; return 0 ;;
+            esac
+        fi
+    else
+        _btui_p '%s [y/N]: ' "$(_btui_tr '이 명령을 실행하시겠습니까?' 'Execute this command?')"
+        IFS= read -r _ans </dev/tty
+        case "$_ans" in
+            y|Y) _use_scr=0 ;;
+            *) _BTUI_MSG="$(_btui_tr '실행이 취소되었습니다.' 'Execution cancelled.')"; return 0 ;;
+        esac
+    fi
+
+    printf '\n'
+    if [ "$_use_scr" = "1" ]; then
+        _sess="backup_tui_$(date +%m%d_%H%M%S)"
+        _btui_p '\033[1;32m▶ %s: %s\033[0m\n' "$(_btui_tr 'screen 세션으로 작업을 시작합니다' 'Starting task in screen session')" "$_sess"
+        sleep 1
+        _btui_exec_in_screen "$_sess" "$_cmd"
+        _BTUI_MSG="$(_btui_tr "screen 작업 종료/분리 ($_sess)" "screen session finished/detached ($_sess)")"
+    else
+        eval "$_cmd"
+        local _rc=$?
+        if [ "$_rc" -eq 0 ]; then
+            _BTUI_MSG="$(_btui_tr '✔ 작업이 정상 완료되었습니다.' '✔ Task completed successfully.')"
+        else
+            _BTUI_MSG="$(_btui_tr "⚠ 작업 종료 코드: $_rc" "⚠ Task exited with code: $_rc")"
+        fi
+        _btui_pause
+    fi
+}
+
+_btui_run_local() {
+    local _idx="$1"
+    local _title="${_BTUI_L_LABELS[$_idx]}"
+    local _src="" _dst="" _excl="" _cmd=""
+
+    tput cnorm 2>/dev/null; stty echo 2>/dev/null
+    printf '\033[2J\033[H'
+    _btui_p '\033[1;36m◈ [%s] %s\033[0m\n' "$(_btui_tr '로컬 백업' 'Local Backup')" "$_title"
+    _btui_p '\033[2m  %s\033[0m\n\n' "${_BTUI_L_DESCS[$_idx]}"
+
+    case "$_idx" in
+        0) # vi2 /etc/backups.cfg
+            _cmd="vi2 /etc/backups.cfg"
+            _btui_preview_and_run "$_title" "$_cmd" 0 0
+            ;;
+        1) # rsync 로컬 증분 (.bak)
+            _btui_prompt _src "$(_btui_tr '원본 경로 (Source)' 'Source path')" "$_BTUI_DEF_SRC" || return 0
+            _btui_prompt _dst "$(_btui_tr '백업 대상 경로 (Backup Dir)' 'Backup destination dir')" "$_BTUI_DEF_DST" || return 0
+            _btui_prompt _excl "$(_btui_tr '제외 패턴 (Exclude)' 'Exclude pattern')" "$_BTUI_DEF_EXCL" || return 0
+            _BTUI_DEF_SRC="$_src"; _BTUI_DEF_DST="$_dst"; _BTUI_DEF_EXCL="$_excl"
+            _cmd="rsync -arz --backup --suffix=.bak --exclude=$(printf '%q' "$_excl") $(printf '%q' "$_src") $(printf '%q' "$_dst") ; push"
+            _btui_preview_and_run "$_title" "$_cmd" 0 0
+            ;;
+        2) # rsync 로컬 시간별 증분 (.bak_요일시)
+            _btui_prompt _src "$(_btui_tr '원본 경로 (Source)' 'Source path')" "$_BTUI_DEF_SRC" || return 0
+            _btui_prompt _dst "$(_btui_tr '백업 대상 경로 (Backup Dir)' 'Backup destination dir')" "$_BTUI_DEF_DST" || return 0
+            _btui_prompt _excl "$(_btui_tr '제외 패턴 (Exclude)' 'Exclude pattern')" "$_BTUI_DEF_EXCL" || return 0
+            _BTUI_DEF_SRC="$_src"; _BTUI_DEF_DST="$_dst"; _BTUI_DEF_EXCL="$_excl"
+            _cmd="rsync -arz --backup --suffix=.bak_\$(date +%w%H) --exclude=$(printf '%q' "$_excl") $(printf '%q' "$_src") $(printf '%q' "$_dst") ; push"
+            _btui_preview_and_run "$_title" "$_cmd" 0 0
+            ;;
+        3) # rsync 로컬 1:1 미러링 (--delete)
+            _btui_prompt _src "$(_btui_tr '원본 경로 (Source)' 'Source path')" "$_BTUI_DEF_SRC" || return 0
+            _btui_prompt _dst "$(_btui_tr '백업 대상 경로 (Backup Dir)' 'Backup destination dir')" "$_BTUI_DEF_DST" || return 0
+            _btui_prompt _excl "$(_btui_tr '제외 패턴 (Exclude)' 'Exclude pattern')" "$_BTUI_DEF_EXCL" || return 0
+            _BTUI_DEF_SRC="$_src"; _BTUI_DEF_DST="$_dst"; _BTUI_DEF_EXCL="$_excl"
+            _cmd="rsync -arz --delete --exclude=$(printf '%q' "$_excl") $(printf '%q' "$_src") $(printf '%q' "$_dst") ; push"
+            _btui_preview_and_run "$_title" "$_cmd" 0 1
+            ;;
+        4) # MySQL/MariaDB 전체 DB 덤프 (일자별)
+            _btui_prompt _dst "$(_btui_tr 'DB 덤프 저장 경로' 'DB dump output directory')" "$_BTUI_DEF_DBDIR" || return 0
+            _BTUI_DEF_DBDIR="$_dst"
+            local _qdst
+            _qdst="$(printf '%q' "$_dst")"
+            _cmd="mkdir -p ${_qdst} ; for i in \$(mysql -Be \"show databases;\" | awk 'NR>1'); do echo \"\$i DB dumping...\" ; mysqldump -Q \"\$i\" | gzip > ${_qdst}/\${i}.\$(datetag1).sql.gz; done ; chmod 600 ${_qdst}/*.sql.gz"
+            _btui_preview_and_run "$_title" "$_cmd" 0 0
+            ;;
+        5) # MySQL/MariaDB 전체 DB 덤프 (요일순환)
+            _btui_prompt _dst "$(_btui_tr 'DB 덤프 저장 경로' 'DB dump output directory')" "$_BTUI_DEF_DBDIR" || return 0
+            _BTUI_DEF_DBDIR="$_dst"
+            local _qdst
+            _qdst="$(printf '%q' "$_dst")"
+            _cmd="mkdir -p ${_qdst} ; for i in \$(mysql -Be \"show databases;\" | awk 'NR>1'); do echo \"\$i DB dumping...\" ; mysqldump -Q \"\$i\" | gzip > ${_qdst}/\${i}.\$(datetagw).sql.gz; done ; chmod 600 ${_qdst}/*.sql.gz"
+            _btui_preview_and_run "$_title" "$_cmd" 0 0
+            ;;
+        6) # yyay lftp rsync
+            _cmd="yyay lftp rsync"
+            _btui_preview_and_run "$_title" "$_cmd" 0 0
+            ;;
+    esac
+}
+
+_btui_run_remote() {
+    local _idx="$1"
+    local _title="${_BTUI_R_LABELS[$_idx]}"
+    local _rhost="" _port="" _src="" _dst="" _excl="" _user="" _pass="" _eth="" _down="" _up=""
+    local _ssh_opt="" _cmd="" _masked_cmd=""
+
+    tput cnorm 2>/dev/null; stty echo 2>/dev/null
+    printf '\033[2J\033[H'
+    _btui_p '\033[1;35m◈ [%s] %s\033[0m\n' "$(_btui_tr '원격 백업' 'Remote Backup')" "$_title"
+    _btui_p '\033[2m  %s\033[0m\n\n' "${_BTUI_R_DESCS[$_idx]}"
+
+    case "$_idx" in
+        0) # rsync 원격 증분 (.bak)
+            _btui_prompt _rhost "$(_btui_tr '원격 호스트 (user@host 또는 host)' 'Remote host (user@host or host)')" "$_BTUI_DEF_RHOST" || return 0
+            _btui_prompt _port "$(_btui_tr 'SSH 포트' 'SSH port')" "$_BTUI_DEF_PORT" || return 0
+            _btui_prompt _src "$(_btui_tr '원격 원본 경로' 'Remote source path')" "$_BTUI_DEF_SRC" || return 0
+            _btui_prompt _dst "$(_btui_tr '로컬 백업 대상 경로' 'Local backup destination')" "$_BTUI_DEF_DST" || return 0
+            _btui_prompt _excl "$(_btui_tr '제외 패턴 (Exclude)' 'Exclude pattern')" "$_BTUI_DEF_EXCL" || return 0
+            _BTUI_DEF_RHOST="$_rhost"; _BTUI_DEF_PORT="$_port"; _BTUI_DEF_SRC="$_src"; _BTUI_DEF_DST="$_dst"; _BTUI_DEF_EXCL="$_excl"
+            [ -n "$_port" ] && [ "$_port" != "22" ] && _ssh_opt="-e \"ssh -p $_port\" "
+            _cmd="rsync -arz ${_ssh_opt}--backup --suffix=.bak --exclude=$(printf '%q' "$_excl") $(printf '%q' "${_rhost}:${_src}") $(printf '%q' "$_dst") ; push"
+            _btui_preview_and_run "$_title" "$_cmd" 1 0
+            ;;
+        1) # rsync 원격 시간별 증분 (.bak_요일시)
+            _btui_prompt _rhost "$(_btui_tr '원격 호스트 (user@host 또는 host)' 'Remote host (user@host or host)')" "$_BTUI_DEF_RHOST" || return 0
+            _btui_prompt _port "$(_btui_tr 'SSH 포트' 'SSH port')" "$_BTUI_DEF_PORT" || return 0
+            _btui_prompt _src "$(_btui_tr '원격 원본 경로' 'Remote source path')" "$_BTUI_DEF_SRC" || return 0
+            _btui_prompt _dst "$(_btui_tr '로컬 백업 대상 경로' 'Local backup destination')" "$_BTUI_DEF_DST" || return 0
+            _btui_prompt _excl "$(_btui_tr '제외 패턴 (Exclude)' 'Exclude pattern')" "$_BTUI_DEF_EXCL" || return 0
+            _BTUI_DEF_RHOST="$_rhost"; _BTUI_DEF_PORT="$_port"; _BTUI_DEF_SRC="$_src"; _BTUI_DEF_DST="$_dst"; _BTUI_DEF_EXCL="$_excl"
+            [ -n "$_port" ] && [ "$_port" != "22" ] && _ssh_opt="-e \"ssh -p $_port\" "
+            _cmd="rsync -arz ${_ssh_opt}--backup --suffix=.bak_\$(date +%w%H) --exclude=$(printf '%q' "$_excl") $(printf '%q' "${_rhost}:${_src}") $(printf '%q' "$_dst") ; push"
+            _btui_preview_and_run "$_title" "$_cmd" 1 0
+            ;;
+        2) # rsync 원격 1:1 미러링 (--delete)
+            _btui_prompt _src "$(_btui_tr '로컬 원본 경로' 'Local source path')" "$_BTUI_DEF_SRC" || return 0
+            _btui_prompt _rhost "$(_btui_tr '원격 호스트 (user@host 또는 host)' 'Remote host (user@host or host)')" "$_BTUI_DEF_RHOST" || return 0
+            _btui_prompt _port "$(_btui_tr 'SSH 포트' 'SSH port')" "$_BTUI_DEF_PORT" || return 0
+            _btui_prompt _dst "$(_btui_tr '원격 대상 경로' 'Remote destination path')" "$_BTUI_DEF_DST" || return 0
+            _btui_prompt _excl "$(_btui_tr '제외 패턴 (Exclude)' 'Exclude pattern')" "$_BTUI_DEF_EXCL" || return 0
+            _BTUI_DEF_SRC="$_src"; _BTUI_DEF_RHOST="$_rhost"; _BTUI_DEF_PORT="$_port"; _BTUI_DEF_DST="$_dst"; _BTUI_DEF_EXCL="$_excl"
+            [ -n "$_port" ] && [ "$_port" != "22" ] && _ssh_opt="-e \"ssh -p $_port\" "
+            _cmd="rsync -arz ${_ssh_opt}--delete --exclude=$(printf '%q' "$_excl") $(printf '%q' "$_src") $(printf '%q' "${_rhost}:${_dst}") ; push"
+            _btui_preview_and_run "$_title" "$_cmd" 1 1
+            ;;
+        3) # lftp 증분 미러링
+            _btui_prompt _rhost "$(_btui_tr 'FTP 원격 호스트' 'FTP remote host')" "$_BTUI_DEF_RHOST" || return 0
+            _btui_prompt _user "$(_btui_tr 'FTP 사용자명' 'FTP username')" "$_BTUI_DEF_FTPUSER" || return 0
+            _btui_prompt _pass "$(_btui_tr 'FTP 비밀번호' 'FTP password')" "" 1 || return 0
+            _btui_prompt _src "$(_btui_tr '로컬 원본 경로' 'Local source dir')" "$_BTUI_DEF_SRC" || return 0
+            _btui_prompt _dst "$(_btui_tr '원격 FTP 대상 경로' 'Remote FTP dir')" "/backup/home" || return 0
+            _btui_prompt _excl "$(_btui_tr '제외 glob 패턴' 'Exclude glob pattern')" "$_BTUI_DEF_EXCL" || return 0
+            _BTUI_DEF_RHOST="$_rhost"; _BTUI_DEF_FTPUSER="$_user"; _BTUI_DEF_SRC="$_src"; _BTUI_DEF_EXCL="$_excl"
+            _cmd="lftp -u $(printf '%q' "${_user},${_pass}") ftp://$(printf '%q' "$_rhost") -e \"set ftp:list-options -a; lcd ${_src}; cd ${_dst} ; mirror --exclude-glob ${_excl} ; bye\""
+            _masked_cmd="lftp -u $(printf '%q' "${_user},********") ftp://$(printf '%q' "$_rhost") -e \"set ftp:list-options -a; lcd ${_src}; cd ${_dst} ; mirror --exclude-glob ${_excl} ; bye\""
+            _btui_preview_and_run "$_title" "$_cmd" 1 0 "$_masked_cmd"
+            ;;
+        4) # lftp 1:1 동기화 (--delete)
+            _btui_prompt _rhost "$(_btui_tr 'FTP 원격 호스트' 'FTP remote host')" "$_BTUI_DEF_RHOST" || return 0
+            _btui_prompt _user "$(_btui_tr 'FTP 사용자명' 'FTP username')" "$_BTUI_DEF_FTPUSER" || return 0
+            _btui_prompt _pass "$(_btui_tr 'FTP 비밀번호' 'FTP password')" "" 1 || return 0
+            _btui_prompt _src "$(_btui_tr '로컬 원본 경로' 'Local source dir')" "$_BTUI_DEF_SRC" || return 0
+            _btui_prompt _dst "$(_btui_tr '원격 FTP 대상 경로' 'Remote FTP dir')" "/backup/home" || return 0
+            _btui_prompt _excl "$(_btui_tr '제외 glob 패턴' 'Exclude glob pattern')" "$_BTUI_DEF_EXCL" || return 0
+            _BTUI_DEF_RHOST="$_rhost"; _BTUI_DEF_FTPUSER="$_user"; _BTUI_DEF_SRC="$_src"; _BTUI_DEF_EXCL="$_excl"
+            _cmd="lftp -u $(printf '%q' "${_user},${_pass}") ftp://$(printf '%q' "$_rhost") -e \"set ftp:list-options -a; lcd ${_src}; cd ${_dst} ; mirror --delete --exclude-glob ${_excl} ; bye\""
+            _masked_cmd="lftp -u $(printf '%q' "${_user},********") ftp://$(printf '%q' "$_rhost") -e \"set ftp:list-options -a; lcd ${_src}; cd ${_dst} ; mirror --delete --exclude-glob ${_excl} ; bye\""
+            _btui_preview_and_run "$_title" "$_cmd" 1 1 "$_masked_cmd"
+            ;;
+        5) # ncp 원격 홈폴더 선택 백업 (pipemenu1)
+            _btui_prompt _rhost "$(_btui_tr '원격 호스트' 'Remote host')" "$_BTUI_DEF_RHOST" || return 0
+            _btui_prompt _dst "$(_btui_tr '로컬 저장 경로' 'Local destination path')" "$_BTUI_DEF_DST" || return 0
+            _btui_prompt _port "$(_btui_tr 'SSH 포트' 'SSH port')" "$_BTUI_DEF_PORT" || return 0
+            _BTUI_DEF_RHOST="$_rhost"; _BTUI_DEF_DST="$_dst"; _BTUI_DEF_PORT="$_port"
+            local _qh _ql _qp
+            _qh="$(printf '%q' "$_rhost")"; _ql="$(printf '%q' "$_dst")"; _qp="$(printf '%q' "$_port")"
+            _cmd="trap \"echo 'Interrupted. Exiting...'; return 1\" INT ; list=\"\$( ssh -p ${_qp} ${_qh} 'find / -maxdepth 2 -type d \\( -regex \"/home[^/]*\" -o -regex \"/home.*/.*\" -o -regex \"/backup/mysqldump/.*\" \\)' )\" ; d=\"\$(echo \"\$list\"|pipemenu1)\" ; [ \"\$d\" ] && [[ ! \"\$d\" == *Cancel* ]] && { mkdir -p ${_ql} && time ncp ${_qh} \"\$d\" ${_ql} ${_qp} && ls -al ${_ql} ; } ; bell"
+            _btui_preview_and_run "$_title" "$_cmd" 1 0
+            ;;
+        6) # ncp 하위폴더 개별 복사 (숨김/제외 제외, 이어받기 skip)
+            _btui_prompt _rhost "$(_btui_tr '원격 호스트' 'Remote host')" "$_BTUI_DEF_RHOST" || return 0
+            _btui_prompt _src "$(_btui_tr '원격 상위 백업 폴더 (예: /home)' 'Remote parent folder (e.g. /home)')" "$_BTUI_DEF_RPATH" || return 0
+            _btui_prompt _dst "$(_btui_tr '로컬 저장 기준 경로' 'Local base path')" "$_BTUI_DEF_DST" || return 0
+            _btui_prompt _excl "$(_btui_tr '제외 폴더명 (공백 구분, 없으면 빈값)' 'Exclude folder names (space-separated, blank=none)')" "$_BTUI_DEF_REXCEPT" || return 0
+            _btui_prompt _port "$(_btui_tr 'SSH 포트' 'SSH port')" "$_BTUI_DEF_PORT" || return 0
+            _BTUI_DEF_RHOST="$_rhost"; _BTUI_DEF_RPATH="$_src"; _BTUI_DEF_DST="$_dst"; _BTUI_DEF_REXCEPT="$_excl"; _BTUI_DEF_PORT="$_port"
+            local _qh _qd _ql _qe _qp
+            _qh="$(printf '%q' "$_rhost")"; _qd="$(printf '%q' "$_src")"; _ql="$(printf '%q' "$_dst")"; _qe="$(printf '%q' "$_excl")"; _qp="$(printf '%q' "$_port")"
+            _cmd="h=${_qh}; d=${_qd}; l=${_ql}; p=${_qp}; except=${_qe}; [ -n \"\$except\" ] && except=\"\$(echo \"\$except\" | xargs -n1 printf \"! -path '*/%s*' \")\" ; mkdir -p \"\${l}\${d}\"; list=\"\$(ssh -p \"\$p\" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \"\$h\" \"find \$d -maxdepth 1 -mindepth 1 -type d ! -path '*/\\.*' ! -path '*/lost+found*' \$except | sort\")\"; [ -n \"\$list\" ] && list=\"\$(realpathf \$list)\" && { echo \"list : \$list\"; total_count=\"\$(echo \"\$list\" | wc -l)\"; count=1; for i in \$list; do [ ! -d \"\${l}\${i}\" ] && { CYN; echo \"[\$count/\$total_count] \$i copying...\" && ncp \"\$h\" \"\$(realpathf \"\$i\")\" \"\${l}\${d}\" \"\$p\"; } || { RED1; echo \"[\$count/\$total_count] \$i skipped...\"; }; RST; count=\$((count+1)); echo; done; }; push1"
+            _btui_preview_and_run "$_title" "$_cmd" 1 0
+            ;;
+        7) # ncpzip 하위폴더 개별 압축 저장 (기존 파일 skip)
+            _btui_prompt _rhost "$(_btui_tr '원격 호스트' 'Remote host')" "$_BTUI_DEF_RHOST" || return 0
+            _btui_prompt _src "$(_btui_tr '원격 상위 백업 폴더 (예: /home)' 'Remote parent folder (e.g. /home)')" "$_BTUI_DEF_RPATH" || return 0
+            _btui_prompt _dst "$(_btui_tr '로컬 압축 저장 경로' 'Local archive base path')" "$_BTUI_DEF_DST" || return 0
+            _btui_prompt _excl "$(_btui_tr '제외 폴더명 (공백 구분, 없으면 빈값)' 'Exclude folder names (space-separated, blank=none)')" "$_BTUI_DEF_REXCEPT" || return 0
+            _btui_prompt _port "$(_btui_tr 'SSH 포트' 'SSH port')" "$_BTUI_DEF_PORT" || return 0
+            _BTUI_DEF_RHOST="$_rhost"; _BTUI_DEF_RPATH="$_src"; _BTUI_DEF_DST="$_dst"; _BTUI_DEF_REXCEPT="$_excl"; _BTUI_DEF_PORT="$_port"
+            local _qh _qd _ql _qe _qp
+            _qh="$(printf '%q' "$_rhost")"; _qd="$(printf '%q' "$_src")"; _ql="$(printf '%q' "$_dst")"; _qe="$(printf '%q' "$_excl")"; _qp="$(printf '%q' "$_port")"
+            _cmd="h=${_qh}; d=${_qd}; l=${_ql}; p=${_qp}; except=${_qe}; [ -n \"\$except\" ] && except=\"\$(echo \"\$except\" | xargs -n1 printf \"! -path '*/%s*' \")\" ; mkdir -p \"\${l}\${d}\"; list=\"\$(ssh -p \"\$p\" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \"\$h\" \"find \$d -maxdepth 1 -mindepth 1 -type d ! -path '*/\\.*' ! -path '*/lost+found*' \$except | sort\")\"; [ -n \"\$list\" ] && list=\"\$(realpathf \$list)\" && { echo \"list : \$list\"; total_count=\"\$(echo \"\$list\" | wc -l)\"; count=1; for i in \$list; do [ ! -f \"\${l}\${d}/\${h}.\$(basename \"\$i\").tar.zst\" ] && [ ! -f \"\${l}\${d}/\${h}.\$(basename \"\$i\").tgz\" ] && { CYN; echo \"[\$count/\$total_count] \$i archiving...\" && ncpzip \"\$h\" \"\$(realpathf \"\$i\")\" \"\${l}\${d}\" \"\$p\"; } || { RED1; echo \"[\$count/\$total_count] \$i skipped...\"; }; RST; count=\$((count+1)); echo; done; }; push1"
+            _btui_preview_and_run "$_title" "$_cmd" 1 0
+            ;;
+        8) # ncpzipupdate 하위폴더 변경분 업데이트
+            _btui_prompt _rhost "$(_btui_tr '원격 호스트' 'Remote host')" "$_BTUI_DEF_RHOST" || return 0
+            _btui_prompt _src "$(_btui_tr '원격 상위 백업 폴더 (예: /home)' 'Remote parent folder (e.g. /home)')" "$_BTUI_DEF_RPATH" || return 0
+            _btui_prompt _dst "$(_btui_tr '기존 로컬 압축 경로' 'Existing local archive base path')" "$_BTUI_DEF_DST" || return 0
+            _btui_prompt _excl "$(_btui_tr '제외 폴더명 (공백 구분, 없으면 빈값)' 'Exclude folder names (space-separated, blank=none)')" "$_BTUI_DEF_REXCEPT" || return 0
+            _btui_prompt _port "$(_btui_tr 'SSH 포트' 'SSH port')" "$_BTUI_DEF_PORT" || return 0
+            _BTUI_DEF_RHOST="$_rhost"; _BTUI_DEF_RPATH="$_src"; _BTUI_DEF_DST="$_dst"; _BTUI_DEF_REXCEPT="$_excl"; _BTUI_DEF_PORT="$_port"
+            local _qh _qd _ql _qe _qp
+            _qh="$(printf '%q' "$_rhost")"; _qd="$(printf '%q' "$_src")"; _ql="$(printf '%q' "$_dst")"; _qe="$(printf '%q' "$_excl")"; _qp="$(printf '%q' "$_port")"
+            _cmd="h=${_qh}; d=${_qd}; l=${_ql}; p=${_qp}; except=${_qe}; [ -n \"\$except\" ] && except=\"\$(echo \"\$except\" | xargs -n1 printf \"! -path '*/%s*' \")\" ; mkdir -p \"\${l}\${d}\"; list=\"\$(ssh -p \"\$p\" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \"\$h\" \"find \$d -maxdepth 1 -mindepth 1 -type d ! -path '*/\\.*' ! -path '*/lost+found*' \$except | sort\")\"; [ -n \"\$list\" ] && list=\"\$(realpathf \$list)\" && { echo \"list : \$list\"; total_count=\"\$(echo \"\$list\" | wc -l)\"; count=1; for i in \$list; do if [ -f \"\${l}\${d}/\${h}.\$(basename \"\$i\").tar.zst\" ] || [ -f \"\${l}\${d}/\${h}.\$(basename \"\$i\").tgz\" ]; then CYN; echo \"[\$count/\$total_count] \$i update checking...\" && ncpzipupdate \"\$h\" \"\$(realpathf \"\$i\")\" \"\${l}\${d}\" \"\$p\"; RST; else RED; echo \"[\$count/\$total_count] \$i skipped...\"; RST; fi; count=\$((count+1)); echo; done; }; find \"\${l}\${d}\" -type f -size 0 -exec rm -f {} \\; ; push1"
+            _btui_preview_and_run "$_title" "$_cmd" 1 0
+            ;;
+        9) # ncp 원격 -> 로컬 직접 지정
+            _btui_prompt _rhost "$(_btui_tr '원격 호스트' 'Remote host')" "$_BTUI_DEF_RHOST" || return 0
+            _btui_prompt _src "$(_btui_tr '원격 경로' 'Remote path')" "$_BTUI_DEF_RPATH" || return 0
+            _btui_prompt _dst "$(_btui_tr '로컬 저장 디렉토리' 'Local destination dir')" "$_BTUI_DEF_DST" || return 0
+            _btui_prompt _port "$(_btui_tr 'SSH 포트' 'SSH port')" "$_BTUI_DEF_PORT" || return 0
+            _BTUI_DEF_RHOST="$_rhost"; _BTUI_DEF_RPATH="$_src"; _BTUI_DEF_DST="$_dst"; _BTUI_DEF_PORT="$_port"
+            _cmd="mkdir -p $(printf '%q' "$_dst") && ncp $(printf '%q' "$_rhost") $(printf '%q' "$_src") $(printf '%q' "$_dst") $(printf '%q' "$_port") ; bell"
+            _btui_preview_and_run "$_title" "$_cmd" 1 0
+            ;;
+        10) # ncpr 로컬 -> 원격 직접 지정
+            _btui_prompt _src "$(_btui_tr '로컬 원본 경로' 'Local source path')" "$_BTUI_DEF_SRC" || return 0
+            _btui_prompt _rhost "$(_btui_tr '원격 호스트' 'Remote host')" "$_BTUI_DEF_RHOST" || return 0
+            _btui_prompt _dst "$(_btui_tr '원격 대상 경로' 'Remote destination path')" "$_BTUI_DEF_RPATH" || return 0
+            _btui_prompt _port "$(_btui_tr 'SSH 포트' 'SSH port')" "$_BTUI_DEF_PORT" || return 0
+            _BTUI_DEF_SRC="$_src"; _BTUI_DEF_RHOST="$_rhost"; _BTUI_DEF_RPATH="$_dst"; _BTUI_DEF_PORT="$_port"
+            _cmd="ncpr $(printf '%q' "$_src") $(printf '%q' "$_rhost") $(printf '%q' "$_dst") $(printf '%q' "$_port") ; bell"
+            _btui_preview_and_run "$_title" "$_cmd" 1 0
+            ;;
+        11) # ncpzip 원격 -> 로컬 압축파일 저장
+            _btui_prompt _rhost "$(_btui_tr '원격 호스트' 'Remote host')" "$_BTUI_DEF_RHOST" || return 0
+            _btui_prompt _src "$(_btui_tr '원격 경로' 'Remote path')" "$_BTUI_DEF_RPATH" || return 0
+            _btui_prompt _dst "$(_btui_tr '로컬 저장 디렉토리' 'Local archive dir')" "$_BTUI_DEF_DST" || return 0
+            _btui_prompt _port "$(_btui_tr 'SSH 포트' 'SSH port')" "$_BTUI_DEF_PORT" || return 0
+            _BTUI_DEF_RHOST="$_rhost"; _BTUI_DEF_RPATH="$_src"; _BTUI_DEF_DST="$_dst"; _BTUI_DEF_PORT="$_port"
+            _cmd="mkdir -p $(printf '%q' "$_dst") && ncpzip $(printf '%q' "$_rhost") $(printf '%q' "$_src") $(printf '%q' "$_dst") $(printf '%q' "$_port") ; bell"
+            _btui_preview_and_run "$_title" "$_cmd" 1 0
+            ;;
+        12) # ncpzipupdate 원격 변경분 직접 추가
+            _btui_prompt _rhost "$(_btui_tr '원격 호스트' 'Remote host')" "$_BTUI_DEF_RHOST" || return 0
+            _btui_prompt _src "$(_btui_tr '원격 경로' 'Remote path')" "$_BTUI_DEF_RPATH" || return 0
+            _btui_prompt _dst "$(_btui_tr '기존 로컬 압축 디렉토리' 'Existing local archive dir')" "$_BTUI_DEF_DST" || return 0
+            _btui_prompt _port "$(_btui_tr 'SSH 포트' 'SSH port')" "$_BTUI_DEF_PORT" || return 0
+            _BTUI_DEF_RHOST="$_rhost"; _BTUI_DEF_RPATH="$_src"; _BTUI_DEF_DST="$_dst"; _BTUI_DEF_PORT="$_port"
+            _cmd="ncpzipupdate $(printf '%q' "$_rhost") $(printf '%q' "$_src") $(printf '%q' "$_dst") $(printf '%q' "$_port") ; bell"
+            _btui_preview_and_run "$_title" "$_cmd" 1 0
+            ;;
+        13) # dfmonitor
+            _cmd="dfmonitor"
+            _btui_preview_and_run "$_title" "$_cmd" 0 0
+            ;;
+        14) # bm
+            _cmd="bm"
+            _btui_preview_and_run "$_title" "$_cmd" 0 0
+            ;;
+        15) # wondershaper
+            local _nics="" _def_nic=""
+            _nics="$(basename -a /sys/class/net/e* 2>/dev/null | tr '\n' ' ')"
+            _def_nic="$(basename -a /sys/class/net/e* 2>/dev/null | head -n1)"
+            [ -z "$_def_nic" ] && _def_nic="eth0"
+            _btui_p '  \033[2m%s: %s\033[0m\n' "$(_btui_tr '감지된 인터페이스' 'Detected NICs')" "${_nics:-none}"
+            _btui_prompt _eth "$(_btui_tr '네트워크 인터페이스명' 'Network interface')" "$_def_nic" || return 0
+            _btui_prompt _down "$(_btui_tr '다운로드 제한 (Mbps)' 'Download limit (Mbps)')" "50" || return 0
+            _btui_prompt _up "$(_btui_tr '업로드 제한 (Mbps)' 'Upload limit (Mbps)')" "50" || return 0
+            case "$_down" in [0-9]*) ;; *) _down=50 ;; esac
+            case "$_up" in [0-9]*) ;; *) _up=50 ;; esac
+            _cmd="wondershaper -c -a $(printf '%q' "$_eth") ; wondershaper -a $(printf '%q' "$_eth") -d $(( _down * 1024 )) -u $(( _up * 1024 ))"
+            _btui_preview_and_run "$_title" "$_cmd" 0 0
+            ;;
+    esac
+}
+
+_btui_show_help() {
+    tput cnorm 2>/dev/null; stty echo 2>/dev/null
+    printf '\033[2J\033[H'
+    _btui_p '\033[1;36m◈ %s\033[0m\n\n' "$(_btui_tr 'backup_tui 단축키 및 사용 안내' 'backup_tui Shortcuts & Guide')"
+    _btui_p '  \033[1;33m↑ / ↓  또는  k / j\033[0m  : %s\n' "$(_btui_tr '현재 활성 패널 항목 이동' 'Move cursor in active pane')"
+    _btui_p '  \033[1;33m← / →  또는  Tab\033[0m    : %s\n' "$(_btui_tr '좌측(로컬 백업) <-> 우측(원격 백업) 패널 전환' 'Switch between Left (Local) and Right (Remote) pane')"
+    _btui_p '  \033[1;33m1 / 2\033[0m               : %s\n' "$(_btui_tr '1=좌측(로컬) 패널 / 2=우측(원격) 패널 바로 포커스' 'Jump directly to 1=Local pane or 2=Remote pane')"
+    _btui_p '  \033[1;33mEnter\033[0m               : %s\n' "$(_btui_tr '선택 항목 변수 입력 -> 명령 미리보기 -> 확인 후 실행' 'Prompt parameters -> preview command -> confirm & run')"
+    _btui_p '  \033[1;33ms\033[0m                   : %s\n' "$(_btui_tr '원격 장기작업 screen 기본 권장 모드 ON/OFF 전환' 'Toggle default screen mode for remote long-running jobs')"
+    _btui_p '  \033[1;33mr\033[0m                   : %s\n' "$(_btui_tr '터미널 크기 재측정 및 화면 새로고침' 'Recalculate terminal size and redraw')"
+    _btui_p '  \033[1;33mq / Q / ESC\033[0m         : %s\n' "$(_btui_tr 'backup_tui 종료 후 이전 메뉴로 복귀' 'Quit backup_tui and return to previous menu')"
+    _btui_pause
+}
+
+_btui_render() {
+    local _TS_LINES="" _TS_COLS=""
+    _get_term_size
+    local _cols="${_TS_COLS:-100}" _lines="${_TS_LINES:-24}"
+    local _w="$_cols"
+    [ "$_w" -gt 136 ] && _w=136
+    [ "$_w" -lt 64 ] && _w=64
+
+    local _lw=$(( (_w - 3) / 2 ))
+    local _rw=$(( _w - 3 - _lw ))
+    local _vph=$(( _lines - 11 ))
+    [ "$_vph" -lt 6 ] && _vph=6
+    [ "$_vph" -gt 18 ] && _vph=18
+
+    # 좌/우 스크롤 오프셋 동기화
+    if [ "$_BTUI_CUR_L" -lt "$_BTUI_TOP_L" ]; then _BTUI_TOP_L="$_BTUI_CUR_L"; fi
+    if [ "$_BTUI_CUR_L" -ge $((_BTUI_TOP_L + _vph)) ]; then _BTUI_TOP_L=$((_BTUI_CUR_L - _vph + 1)); fi
+    if [ "$_BTUI_CUR_R" -lt "$_BTUI_TOP_R" ]; then _BTUI_TOP_R="$_BTUI_CUR_R"; fi
+    if [ "$_BTUI_CUR_R" -ge $((_BTUI_TOP_R + _vph)) ]; then _BTUI_TOP_R=$((_BTUI_CUR_R - _vph + 1)); fi
+
+    local _b_tl="┌" _b_tr="┐" _b_bl="└" _b_br="┘" _b_h="─" _b_v="│" _b_tm="┬" _b_bm="┴" _b_lm="├" _b_rm="┤" _b_x="┼"
+    if [ "${_BTUI_ENC:-utf8}" = "euckr" ]; then
+        _b_tl="+"; _b_tr="+"; _b_bl="+"; _b_br="+"; _b_h="-"; _b_v="|"; _b_tm="+"; _b_bm="+"; _b_lm="+"; _b_rm="+"; _b_x="+"
+    fi
+
+    local _hl_full _hl_l _hl_r
+    _hl_full="$(_btui_repeat "$_b_h" $((_w - 2)))"
+    _hl_l="$(_btui_repeat "$_b_h" "$_lw")"
+    _hl_r="$(_btui_repeat "$_b_h" "$_rw")"
+
+    local _scr_badge=""
+    if [ -n "${STY:-}" ]; then
+        _scr_badge="$(_btui_tr '[screen 내부]' '[in screen]')"
+    elif [ "${_BTUI_USE_SCREEN:-1}" = "1" ]; then
+        _scr_badge="[screen:ON]"
+    else
+        _scr_badge="[screen:OFF]"
+    fi
+
+    local _hdr_txt
+    _hdr_txt="$(_btui_tr " ◈ 통합 백업 스튜디오 (backup_tui)  |  호스트: ${_BTUI_HOST}  |  ${_scr_badge}" " ◈ Unified Backup Studio (backup_tui)  |  Host: ${_BTUI_HOST}  |  ${_scr_badge}")"
+
+    local _lhdr _rhdr
+    _lhdr="$(_btui_tr " [1] 로컬 백업 (Local) [${_BTUI_L_CNT}]" " [1] Local Backup [${_BTUI_L_CNT}]")"
+    _rhdr="$(_btui_tr " [2] 원격 백업 (Remote) [${_BTUI_R_CNT}]" " [2] Remote Backup [${_BTUI_R_CNT}]")"
+
+    printf '\033[H\033[2J'
+    # 상단 헤더 프레임
+    _btui_p '\033[1;36m%s%s%s\033[0m\n' "$_b_tl" "$_hl_full" "$_b_tr"
+    _btui_p '\033[1;36m%s\033[1;37m%s\033[1;36m%s\033[0m\n' "$_b_v" "$(_btui_fit_cell "$_hdr_txt" $((_w - 2)))" "$_b_v"
+    _btui_p '\033[1;36m%s%s%s%s%s\033[0m\n' "$_b_lm" "$_hl_l" "$_b_tm" "$_hl_r" "$_b_rm"
+
+    # 좌/우 패널 타이틀 행
+    local _lc_hdr='\033[1;34m' _rc_hdr='\033[1;34m'
+    if [ "$_BTUI_PANE" = "0" ]; then
+        _lc_hdr='\033[1;46;30m'
+    else
+        _rc_hdr='\033[1;45;37m'
+    fi
+    _btui_p '\033[1;36m%s\033[0m'"${_lc_hdr}"'%s\033[0m\033[1;36m%s\033[0m'"${_rc_hdr}"'%s\033[0m\033[1;36m%s\033[0m\n' \
+        "$_b_v" "$(_btui_fit_cell "$_lhdr" "$_lw")" "$_b_v" "$(_btui_fit_cell "$_rhdr" "$_rw")" "$_b_v"
+    _btui_p '\033[1;36m%s%s%s%s%s\033[0m\n' "$_b_lm" "$_hl_l" "$_b_x" "$_hl_r" "$_b_rm"
+
+    # 좌/우 2-pane 목록 행 렌더링
+    local _row=0 _li _ri _ltxt _rtxt _lcol _rcol _lmark _rmark
+    while [ "$_row" -lt "$_vph" ]; do
+        _li=$((_BTUI_TOP_L + _row))
+        _ri=$((_BTUI_TOP_R + _row))
+
+        if [ "$_li" -lt "$_BTUI_L_CNT" ]; then
+            if [ "$_BTUI_PANE" = "0" ] && [ "$_li" -eq "$_BTUI_CUR_L" ]; then
+                _lmark="> "; _lcol='\033[1;46;30m'
+            elif [ "$_li" -eq "$_BTUI_CUR_L" ]; then
+                _lmark="* "; _lcol='\033[1;36m'
+            else
+                _lmark="  "; _lcol='\033[0;37m'
+            fi
+            _ltxt="$(_btui_fit_cell "${_lmark}${_BTUI_L_LABELS[$_li]}" "$_lw")"
+        else
+            _lcol='\033[0m'
+            _ltxt="$(_btui_repeat " " "$_lw")"
+        fi
+
+        if [ "$_ri" -lt "$_BTUI_R_CNT" ]; then
+            if [ "$_BTUI_PANE" = "1" ] && [ "$_ri" -eq "$_BTUI_CUR_R" ]; then
+                _rmark="> "; _rcol='\033[1;45;37m'
+            elif [ "$_ri" -eq "$_BTUI_CUR_R" ]; then
+                _rmark="* "; _rcol='\033[1;35m'
+            else
+                _rmark="  "; _rcol='\033[0;37m'
+            fi
+            _rtxt="$(_btui_fit_cell "${_rmark}${_BTUI_R_LABELS[$_ri]}" "$_rw")"
+        else
+            _rcol='\033[0m'
+            _rtxt="$(_btui_repeat " " "$_rw")"
+        fi
+
+        _btui_p '\033[1;36m%s\033[0m'"${_lcol}"'%s\033[0m\033[1;36m%s\033[0m'"${_rcol}"'%s\033[0m\033[1;36m%s\033[0m\n' \
+            "$_b_v" "$_ltxt" "$_b_v" "$_rtxt" "$_b_v"
+        _row=$((_row + 1))
+    done
+
+    # 하단 상세 설명 박스
+    local _sel_title="" _sel_desc=""
+    if [ "$_BTUI_PANE" = "0" ]; then
+        _sel_title="[$(_btui_tr '로컬' 'Local')] ${_BTUI_L_LABELS[$_BTUI_CUR_L]}"
+        _sel_desc="${_BTUI_L_DESCS[$_BTUI_CUR_L]}"
+    else
+        _sel_title="[$(_btui_tr '원격' 'Remote')] ${_BTUI_R_LABELS[$_BTUI_CUR_R]}"
+        _sel_desc="${_BTUI_R_DESCS[$_BTUI_CUR_R]}"
+    fi
+
+    _btui_p '\033[1;36m%s%s%s%s%s\033[0m\n' "$_b_lm" "$_hl_l" "$_b_bm" "$_hl_r" "$_b_rm"
+    _btui_p '\033[1;36m%s\033[1;33m%s\033[1;36m%s\033[0m\n' "$_b_v" "$(_btui_fit_cell " $_sel_title" $((_w - 2)))" "$_b_v"
+    _btui_p '\033[1;36m%s\033[0;37m%s\033[1;36m%s\033[0m\n' "$_b_v" "$(_btui_fit_cell " $_sel_desc" $((_w - 2)))" "$_b_v"
+    _btui_p '\033[1;36m%s%s%s\033[0m\n' "$_b_bl" "$_hl_full" "$_b_br"
+
+    # 상태 메시지 및 단축키 바
+    if [ -n "${_BTUI_MSG:-}" ]; then
+        _btui_p '\033[1;32m %s\033[0m\n' "$(_btui_fit_cell "$_BTUI_MSG" $((_w - 1)))"
+    else
+        printf '\n'
+    fi
+    local _fkey
+    _fkey="$(_btui_tr ' ↑↓/jk:이동  ←→/Tab:좌우전환  1/2:패널  Enter:실행  s:screen토글  ?:도움말  q:종료' ' ↑↓/jk:Move  ←→/Tab:Switch Pane  1/2:Pane  Enter:Run  s:Screen  ?:Help  q:Quit')"
+    _btui_p '\033[2m%s\033[0m' "$(_btui_fit_cell "$_fkey" "$_w")"
+}
+
+backup_tui() {
+    _BTUI_ENC="utf8"
+    local _loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
+    if [ "${GOTERM_ENC:-}" = "euckr" ]; then
+        _BTUI_ENC="euckr"
+    else
+        case "$_loc" in
+            *[Ee][Uu][Cc]*[Kk][Rr]*|*[Kk][Oo]_[Kk][Rr]|ko)
+                command -v iconv >/dev/null 2>&1 && _BTUI_ENC="euckr" ;;
+        esac
+    fi
+
+    _BTUI_HOST="$(hostname -s 2>/dev/null || hostname 2>/dev/null || printf 'localhost')"
+    _BTUI_PANE=0
+    _BTUI_CUR_L=0; _BTUI_TOP_L=0
+    _BTUI_CUR_R=0; _BTUI_TOP_R=0
+    _BTUI_USE_SCREEN=1
+    _BTUI_MSG="$(_btui_tr '좌/우 패널을 선택하고 Enter를 누르면 변수 입력 및 명령 미리보기가 열립니다.' 'Select an item and press Enter to configure parameters and preview command.')"
+
+    # 세션 기본값 (재입력 최소화)
+    _BTUI_DEF_SRC="/home"
+    _BTUI_DEF_DST="/backup"
+    _BTUI_DEF_EXCL=".err"
+    _BTUI_DEF_DBDIR="/backup/mysqldump"
+    _BTUI_DEF_RHOST="backup.example.com"
+    _BTUI_DEF_RPATH="/home"
+    _BTUI_DEF_REXCEPT=""
+    _BTUI_DEF_PORT="22"
+    _BTUI_DEF_FTPUSER="ftpuser"
+
+    _btui_init_items
+
+    local _old_trap _k _k2 _k3
+    _old_trap=$(trap -p INT)
+    trap 'tput cnorm 2>/dev/null; stty sane 2>/dev/null; printf "\n"; return 0' INT
+
+    tput civis 2>/dev/null
+    while true; do
+        _btui_render
+        stty -echo 2>/dev/null
+        IFS= read -rsn1 _k </dev/tty
+
+        if [ "$_k" = $'\x1b' ]; then
+            IFS= read -rsn1 -t 1 _k2 </dev/tty
+            if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                IFS= read -rsn1 -t 1 _k3 </dev/tty
+                case "$_k3" in
+                    A)
+                        if [ "$_BTUI_PANE" = "0" ]; then
+                            [ "$_BTUI_CUR_L" -gt 0 ] && _BTUI_CUR_L=$((_BTUI_CUR_L - 1))
+                        else
+                            [ "$_BTUI_CUR_R" -gt 0 ] && _BTUI_CUR_R=$((_BTUI_CUR_R - 1))
+                        fi
+                        ;;
+                    B)
+                        if [ "$_BTUI_PANE" = "0" ]; then
+                            [ "$_BTUI_CUR_L" -lt $((_BTUI_L_CNT - 1)) ] && _BTUI_CUR_L=$((_BTUI_CUR_L + 1))
+                        else
+                            [ "$_BTUI_CUR_R" -lt $((_BTUI_R_CNT - 1)) ] && _BTUI_CUR_R=$((_BTUI_CUR_R + 1))
+                        fi
+                        ;;
+                    C) _BTUI_PANE=1 ;;
+                    D) _BTUI_PANE=0 ;;
+                esac
+            else
+                # 단독 ESC 키 -> 종료
+                break
+            fi
+            continue
+        fi
+
+        case "$_k" in
+            q|Q) break ;;
+            $'\t') _BTUI_PANE=$((1 - _BTUI_PANE)) ;;
+            1|h) _BTUI_PANE=0 ;;
+            2|l) _BTUI_PANE=1 ;;
+            k)
+                if [ "$_BTUI_PANE" = "0" ]; then
+                    [ "$_BTUI_CUR_L" -gt 0 ] && _BTUI_CUR_L=$((_BTUI_CUR_L - 1))
+                else
+                    [ "$_BTUI_CUR_R" -gt 0 ] && _BTUI_CUR_R=$((_BTUI_CUR_R - 1))
+                fi
+                ;;
+            j)
+                if [ "$_BTUI_PANE" = "0" ]; then
+                    [ "$_BTUI_CUR_L" -lt $((_BTUI_L_CNT - 1)) ] && _BTUI_CUR_L=$((_BTUI_CUR_L + 1))
+                else
+                    [ "$_BTUI_CUR_R" -lt $((_BTUI_R_CNT - 1)) ] && _BTUI_CUR_R=$((_BTUI_CUR_R + 1))
+                fi
+                ;;
+            s|S)
+                _BTUI_USE_SCREEN=$((1 - _BTUI_USE_SCREEN))
+                if [ "$_BTUI_USE_SCREEN" = "1" ]; then
+                    _BTUI_MSG="$(_btui_tr '원격 장기작업 screen 기본 권장: ON' 'Remote long-task screen default: ON')"
+                else
+                    _BTUI_MSG="$(_btui_tr '원격 장기작업 screen 기본 권장: OFF' 'Remote long-task screen default: OFF')"
+                fi
+                ;;
+            \?) _btui_show_help; tput civis 2>/dev/null ;;
+            r|R) _BTUI_MSG="$(_btui_tr '화면을 새로고침했습니다.' 'Screen refreshed.')" ;;
+            "")
+                if [ "$_BTUI_PANE" = "0" ]; then
+                    _btui_run_local "$_BTUI_CUR_L"
+                else
+                    _btui_run_remote "$_BTUI_CUR_R"
+                fi
+                tput civis 2>/dev/null
+                ;;
+        esac
+    done
+
+    tput cnorm 2>/dev/null
+    stty sane 2>/dev/null
+    [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+    printf '\n'
+}
+
 # euc-kr -> utf-8 file encoding
 utt() { if ! file -i "$1" | grep -qi utf-8; then
     rbackup $1 || cp -a $1 $1.bak
