@@ -20695,9 +20695,9 @@ _btui_render() {
     # 좌/우 패널 타이틀 행
     local _lc_hdr='\033[1;34m' _rc_hdr='\033[1;34m'
     if [ "$_BTUI_PANE" = "0" ]; then
-        _lc_hdr='\033[1;46;30m'
+        _lc_hdr='\033[1;46;97m'
     else
-        _rc_hdr='\033[1;45;37m'
+        _rc_hdr='\033[1;45;97m'
     fi
     _btui_p '\033[1;36m%s\033[0m'"${_lc_hdr}"'%s\033[0m\033[1;36m%s\033[0m'"${_rc_hdr}"'%s\033[0m\033[1;36m%s\033[0m\n' \
         "$_b_v" "$(_btui_fit_cell "$_lhdr" "$_lw")" "$_b_v" "$(_btui_fit_cell "$_rhdr" "$_rw")" "$_b_v"
@@ -20711,7 +20711,7 @@ _btui_render() {
 
         if [ "$_li" -lt "$_BTUI_L_CNT" ]; then
             if [ "$_BTUI_PANE" = "0" ] && [ "$_li" -eq "$_BTUI_CUR_L" ]; then
-                _lmark="> "; _lcol='\033[1;46;30m'
+                _lmark="> "; _lcol='\033[1;46;97m'
             elif [ "$_li" -eq "$_BTUI_CUR_L" ]; then
                 _lmark="* "; _lcol='\033[1;36m'
             else
@@ -20725,7 +20725,7 @@ _btui_render() {
 
         if [ "$_ri" -lt "$_BTUI_R_CNT" ]; then
             if [ "$_BTUI_PANE" = "1" ] && [ "$_ri" -eq "$_BTUI_CUR_R" ]; then
-                _rmark="> "; _rcol='\033[1;45;37m'
+                _rmark="> "; _rcol='\033[1;45;97m'
             elif [ "$_ri" -eq "$_BTUI_CUR_R" ]; then
                 _rmark="* "; _rcol='\033[1;35m'
             else
@@ -20782,7 +20782,7 @@ _btui_render_row_at() {
         if [ "$_dim" = "1" ]; then
             _lmark="* "; _lcol='\033[1;36m'
         elif [ "$_BTUI_PANE" = "0" ] && [ "$_li" -eq "$_BTUI_CUR_L" ]; then
-            _lmark="> "; _lcol='\033[1;46;30m'
+            _lmark="> "; _lcol='\033[1;46;97m'
         elif [ "$_li" -eq "$_BTUI_CUR_L" ]; then
             _lmark="* "; _lcol='\033[1;36m'
         fi
@@ -20795,7 +20795,7 @@ _btui_render_row_at() {
         if [ "$_dim" = "1" ]; then
             _rmark="* "; _rcol='\033[1;35m'
         elif [ "$_BTUI_PANE" = "1" ] && [ "$_ri" -eq "$_BTUI_CUR_R" ]; then
-            _rmark="> "; _rcol='\033[1;45;37m'
+            _rmark="> "; _rcol='\033[1;45;97m'
         elif [ "$_ri" -eq "$_BTUI_CUR_R" ]; then
             _rmark="* "; _rcol='\033[1;35m'
         fi
@@ -20919,11 +20919,10 @@ backup_tui() {
     tput civis 2>/dev/null
     printf '\033[2J\033[H'
     while true; do
-        if [ "$_BTUI_DIRTY" = "1" ]; then
-            _btui_render
-        else
-            _btui_render_delta
-        fi
+        # [규칙] 2-pane은 행 하나가 두 셀에 걸쳐 있어 델타 렌더가 잔상/컬러 누적을 만든다.
+        # dms/pms와 동일하게 '\033[H' + 줄별 '\033[K' 로 '전체를 제자리에서' 다시 그린다.
+        # (\033[2J 전체 지움은 없으므로 깜빡임 없음)
+        _btui_render
         _BTUI_DIRTY=0
         _BTUI_LAST_CUR_L=$_BTUI_CUR_L
         _BTUI_LAST_CUR_R=$_BTUI_CUR_R
