@@ -21070,15 +21070,18 @@ update() {
     savescut && GO_ALLOW_REEXEC=1 exec bash "$gofile" ${scut:+"$scut"}
 }
 
-# install
+# install — install 실패 시에만 인덱스 갱신(update) 후 1회 재시도 ⚡
+# [규칙] 매번 update 하지 않고 실패 시에만 갱신 (신규 VM/CT "Unable to locate package" 대응)
 yyay() {
     [[ " $* " == *" Cancel "* ]] && echo "Canceled... " && return 1
 
     command -v yum >/dev/null 2>&1 && yum="yum" || yum="apt"
-    # apt는 install 전 인덱스 갱신 필수 (신규 VM/CT "Unable to locate package" 방지)
-    [ "$yum" = "apt" ] && { echo "   ⏳ apt 인덱스 갱신 중..."; apt-get update -qq >/dev/null 2>&1; }
     while [ $# -gt 0 ]; do
-        $yum install -y "$1"
+        $yum install -y "$1" || {
+            # install 실패 시에만 갱신 → 재시도
+            [ "$yum" = "apt" ] && { echo "   ⏳ install 실패 - apt 인덱스 갱신 후 재시도..."; apt-get update -qq >/dev/null 2>&1; }
+            $yum install -y "$1"
+        }
         shift
     done
 }
@@ -21090,7 +21093,11 @@ aptupup() {
 aptupd() { apt update -y; }
 aptupg() { apt upgrade -y; }
 ay() { command -v apt >/dev/null 2>&1 && while [ $# -gt 0 ]; do
-    apt install -y "$1"
+    apt install -y "$1" || {
+        echo "   ⏳ install 실패 - apt 인덱스 갱신 후 재시도..."
+        apt-get update -qq >/dev/null 2>&1
+        apt install -y "$1"
+    }
     shift
 done; }
 yy() { command -v yum >/dev/null 2>&1 && while [ $# -gt 0 ]; do
