@@ -20038,6 +20038,12 @@ pxms() {
 _btui_p() {
     local _fmt="$1"
     shift
+    # [규칙] 기존 TUI(dms/pms/ums) 재그리기 패턴: 각 줄 끝(\n 앞)에 \033[K 를 붙여
+    # 이전 프레임의 잔여 문자를 지운다 (깜빡임/출렁임 방지, sed 없이 bash 치환만 사용).
+    case "$_fmt" in
+        *'\n'*) _fmt="${_fmt//\\n/\\033[K\\n}" ;;
+        *)      _fmt="${_fmt}\\033[K" ;;
+    esac
     if [ "${_BTUI_ENC:-utf8}" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
         printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
     else
@@ -20623,25 +20629,35 @@ _btui_show_help() {
     _btui_pause
 }
 
-_btui_render() {
+# [규칙] AGENTS.md §새 메뉴는 기존 Unified TUI 재그리기 패턴(dms/pms/ums)을 그대로 따른다.
+# 레이아웃 계산을 분리해 전체/델타 렌더가 동일한 좌표를 쓰게 한다.
+_btui_layout() {
     local _TS_LINES="" _TS_COLS=""
     _get_term_size
-    local _cols="${_TS_COLS:-100}" _lines="${_TS_LINES:-24}"
-    local _w="$_cols"
-    [ "$_w" -gt 136 ] && _w=136
-    [ "$_w" -lt 64 ] && _w=64
+    _BTUI_COLS="${_TS_COLS:-100}"
+    _BTUI_LINES="${_TS_LINES:-24}"
+    _BTUI_W="$_BTUI_COLS"
+    [ "$_BTUI_W" -gt 136 ] && _BTUI_W=136
+    [ "$_BTUI_W" -lt 64 ] && _BTUI_W=64
+    _BTUI_LW=$(( (_BTUI_W - 3) / 2 ))
+    _BTUI_RW=$(( _BTUI_W - 3 - _BTUI_LW ))
+    _BTUI_VPH=$(( _BTUI_LINES - 11 ))
+    [ "$_BTUI_VPH" -lt 6 ] && _BTUI_VPH=6
+    [ "$_BTUI_VPH" -gt 18 ] && _BTUI_VPH=18
 
-    local _lw=$(( (_w - 3) / 2 ))
-    local _rw=$(( _w - 3 - _lw ))
-    local _vph=$(( _lines - 11 ))
-    [ "$_vph" -lt 6 ] && _vph=6
-    [ "$_vph" -gt 18 ] && _vph=18
-
-    # 좌/우 스크롤 오프셋 동기화
+    # 좌/우 스크롤 오프셋 동기화 (커서가 화면 밖으로 나가지 않게)
     if [ "$_BTUI_CUR_L" -lt "$_BTUI_TOP_L" ]; then _BTUI_TOP_L="$_BTUI_CUR_L"; fi
-    if [ "$_BTUI_CUR_L" -ge $((_BTUI_TOP_L + _vph)) ]; then _BTUI_TOP_L=$((_BTUI_CUR_L - _vph + 1)); fi
+    if [ "$_BTUI_CUR_L" -ge $((_BTUI_TOP_L + _BTUI_VPH)) ]; then _BTUI_TOP_L=$((_BTUI_CUR_L - _BTUI_VPH + 1)); fi
     if [ "$_BTUI_CUR_R" -lt "$_BTUI_TOP_R" ]; then _BTUI_TOP_R="$_BTUI_CUR_R"; fi
-    if [ "$_BTUI_CUR_R" -ge $((_BTUI_TOP_R + _vph)) ]; then _BTUI_TOP_R=$((_BTUI_CUR_R - _vph + 1)); fi
+    if [ "$_BTUI_CUR_R" -ge $((_BTUI_TOP_R + _BTUI_VPH)) ]; then _BTUI_TOP_R=$((_BTUI_CUR_R - _BTUI_VPH + 1)); fi
+}
+
+_btui_render() {
+    _btui_layout
+    local _cols="${_BTUI_COLS:-100}" _lines="${_BTUI_LINES:-24}"
+    local _w="$_BTUI_W"
+    local _lw="$_BTUI_LW" _rw="$_BTUI_RW"
+    local _vph="$_BTUI_VPH"
 
     local _b_tl="┌" _b_tr="┐" _b_bl="└" _b_br="┘" _b_h="─" _b_v="│" _b_tm="┬" _b_bm="┴" _b_lm="├" _b_rm="┤" _b_x="┼"
     if [ "${_BTUI_ENC:-utf8}" = "euckr" ]; then
@@ -20669,7 +20685,8 @@ _btui_render() {
     _lhdr="$(_btui_tr " [1] 로컬 백업 (Local) [${_BTUI_L_CNT}]" " [1] Local Backup [${_BTUI_L_CNT}]")"
     _rhdr="$(_btui_tr " [2] 원격 백업 (Remote) [${_BTUI_R_CNT}]" " [2] Remote Backup [${_BTUI_R_CNT}]")"
 
-    printf '\033[H\033[2J'
+    # [규칙] dms/pms와 동일: 전체 화면 지우기(\033[2J) 없이 커서만 홈으로 → 깜빡임 원천 제거
+    printf '\033[H'
     # 상단 헤더 프레임
     _btui_p '\033[1;36m%s%s%s\033[0m\n' "$_b_tl" "$_hl_full" "$_b_tr"
     _btui_p '\033[1;36m%s\033[1;37m%s\033[1;36m%s\033[0m\n' "$_b_v" "$(_btui_fit_cell "$_hdr_txt" $((_w - 2)))" "$_b_v"
@@ -20744,11 +20761,112 @@ _btui_render() {
     if [ -n "${_BTUI_MSG:-}" ]; then
         _btui_p '\033[1;32m %s\033[0m\n' "$(_btui_fit_cell "$_BTUI_MSG" $((_w - 1)))"
     else
-        printf '\n'
+        printf '\033[K\n'
     fi
     local _fkey
     _fkey="$(_btui_tr ' ↑↓/jk:이동  ←→/Tab:좌우전환  1/2:패널  Enter:실행  s:screen토글  ?:도움말  q:종료' ' ↑↓/jk:Move  ←→/Tab:Switch Pane  1/2:Pane  Enter:Run  s:Screen  ?:Help  q:Quit')"
     _btui_p '\033[2m%s\033[0m' "$(_btui_fit_cell "$_fkey" "$_w")"
+    printf '\033[J'
+}
+
+# 같은 화면에서 커서/패널만 바뀐 경우: 변경된 2줄 + 하단 상세/상태/단축키만 재그리기 (초고속 무깜빡임)
+_btui_render_row_at() {
+    local _scr_row="$1" _side="$2" _idx="$3" _cur="$4" _lw="$5" _rw="$6" _b_vv="$7" _is_old="${8:-0}"
+    local _mark="" _col="" _txt="" _label=""
+    if [ "$_side" = "L" ]; then
+        [ "$_idx" -lt "$_BTUI_L_CNT" ] || return 0
+        _label="${_BTUI_L_LABELS[$_idx]}"
+        if [ "$_is_old" = "1" ]; then
+            _mark="* "; _col='\033[1;36m'
+        elif [ "$_BTUI_PANE" = "0" ] && [ "$_idx" -eq "$_cur" ]; then
+            _mark="> "; _col='\033[1;46;30m'
+        elif [ "$_idx" -eq "$_cur" ]; then
+            _mark="* "; _col='\033[1;36m'
+        else
+            _mark="  "; _col='\033[0;37m'
+        fi
+        _txt="$(_btui_fit_cell "${_mark}${_label}" "$_lw")"
+    else
+        [ "$_idx" -lt "$_BTUI_R_CNT" ] || return 0
+        _label="${_BTUI_R_LABELS[$_idx]}"
+        if [ "$_is_old" = "1" ]; then
+            _mark="* "; _col='\033[1;35m'
+        elif [ "$_BTUI_PANE" = "1" ] && [ "$_idx" -eq "$_cur" ]; then
+            _mark="> "; _col='\033[1;45;37m'
+        elif [ "$_idx" -eq "$_cur" ]; then
+            _mark="* "; _col='\033[1;35m'
+        else
+            _mark="  "; _col='\033[0;37m'
+        fi
+        _txt="$(_btui_fit_cell "${_mark}${_label}" "$_rw")"
+    fi
+    printf '\033[%d;1H' "$_scr_row"
+    if [ "$_side" = "L" ]; then
+        _btui_p '\033[1;36m%s\033[0m'"${_col}"'%s\033[0m\033[1;36m%s\033[0m\033[0;37m%s\033[0m\033[1;36m%s\033[0m\n' \
+            "$_b_vv" "$_txt" "$_b_vv" "$(_btui_repeat ' ' "$_rw")" "$_b_vv"
+    else
+        _btui_p '\033[1;36m%s\033[0m\033[0;37m%s\033[0m\033[1;36m%s\033[0m'"${_col}"'%s\033[0m\033[1;36m%s\033[0m\n' \
+            "$_b_vv" "$(_btui_repeat ' ' "$_lw")" "$_b_vv" "$_txt" "$_b_vv"
+    fi
+}
+
+_btui_render_detail_at() {
+    local _detail_row="$1" _w="$2" _lw="$3" _rw="$4"
+    local _b_v="│" _b_lm="├" _b_bm="┴" _b_rm="┤" _b_bl="└" _b_br="┘" _b_h="─"
+    if [ "${_BTUI_ENC:-utf8}" = "euckr" ]; then
+        _b_v="|"; _b_lm="+"; _b_bm="+"; _b_rm="+"; _b_bl="+"; _b_br="+"; _b_h="-"
+    fi
+    local _hl_l="$(_btui_repeat "$_b_h" "$_lw")" _hl_r="$(_btui_repeat "$_b_h" "$_rw")" _hl_full="$(_btui_repeat "$_b_h" $((_w - 2)))"
+    local _sel_title="" _sel_desc=""
+    if [ "$_BTUI_PANE" = "0" ]; then
+        _sel_title="[$(_btui_tr '로컬' 'Local')] ${_BTUI_L_LABELS[$_BTUI_CUR_L]}"
+        _sel_desc="${_BTUI_L_DESCS[$_BTUI_CUR_L]}"
+    else
+        _sel_title="[$(_btui_tr '원격' 'Remote')] ${_BTUI_R_LABELS[$_BTUI_CUR_R]}"
+        _sel_desc="${_BTUI_R_DESCS[$_BTUI_CUR_R]}"
+    fi
+    printf '\033[%d;1H' "$_detail_row"
+    _btui_p '\033[1;36m%s%s%s%s%s\033[0m\n' "$_b_lm" "$_hl_l" "$_b_bm" "$_hl_r" "$_b_rm"
+    _btui_p '\033[1;36m%s\033[1;33m%s\033[1;36m%s\033[0m\n' "$_b_v" "$(_btui_fit_cell " $_sel_title" $((_w - 2)))" "$_b_v"
+    _btui_p '\033[1;36m%s\033[0;37m%s\033[1;36m%s\033[0m\n' "$_b_v" "$(_btui_fit_cell " $_sel_desc" $((_w - 2)))" "$_b_v"
+    _btui_p '\033[1;36m%s%s%s\033[0m\n' "$_b_bl" "$_hl_full" "$_b_br"
+    local _msg_row=$((_detail_row + 4))
+    printf '\033[%d;1H' "$_msg_row"
+    if [ -n "${_BTUI_MSG:-}" ]; then
+        _btui_p '\033[1;32m %s\033[0m\n' "$(_btui_fit_cell "$_BTUI_MSG" $((_w - 1)))"
+    else
+        printf '\033[K\n'
+    fi
+    local _fkey
+    _fkey="$(_btui_tr ' ↑↓/jk:이동  ←→/Tab:좌우전환  1/2:패널  Enter:실행  s:screen토글  ?:도움말  q:종료' ' ↑↓/jk:Move  ←→/Tab:Switch Pane  1/2:Pane  Enter:Run  s:Screen  ?:Help  q:Quit')"
+    _btui_p '\033[2m%s\033[0m' "$(_btui_fit_cell "$_fkey" "$_w")"
+    printf '\033[J'
+}
+
+_btui_render_delta() {
+    _btui_layout
+    local _w="$_BTUI_W" _lw="$_BTUI_LW" _rw="$_BTUI_RW" _vph="$_BTUI_VPH"
+    local _b_v="│"
+    [ "${_BTUI_ENC:-utf8}" = "euckr" ] && _b_v="|"
+    # 상단 5줄(테두리/헤더/구분/패널타이틀/구분) 다음부터 목록 → 목록 시작 6행
+    local _list_start=6
+    local _old_l_row=$((_list_start + ${_BTUI_LAST_CUR_L:-0} - ${_BTUI_LAST_TOP_L:-0}))
+    local _new_l_row=$((_list_start + $_BTUI_CUR_L - $_BTUI_TOP_L))
+    local _old_r_row=$((_list_start + ${_BTUI_LAST_CUR_R:-0} - ${_BTUI_LAST_TOP_R:-0}))
+    local _new_r_row=$((_list_start + $_BTUI_CUR_R - $_BTUI_TOP_R))
+
+    if [ "${_BTUI_LAST_PANE:-0}" = "0" ]; then
+        [ "${_BTUI_LAST_CUR_L:-0}" -ge 0 ] 2>/dev/null && \
+            _btui_render_row_at "$_old_l_row" L "${_BTUI_LAST_CUR_L:-0}" "${_BTUI_LAST_CUR_L:-0}" "$_lw" "$_rw" "$_b_v" 1
+        _btui_render_row_at "$_new_l_row" L "$_BTUI_CUR_L" "$_BTUI_CUR_L" "$_lw" "$_rw" "$_b_v"
+    else
+        [ "${_BTUI_LAST_CUR_R:-0}" -ge 0 ] 2>/dev/null && \
+            _btui_render_row_at "$_old_r_row" R "${_BTUI_LAST_CUR_R:-0}" "${_BTUI_LAST_CUR_R:-0}" "$_lw" "$_rw" "$_b_v" 1
+        _btui_render_row_at "$_new_r_row" R "$_BTUI_CUR_R" "$_BTUI_CUR_R" "$_lw" "$_rw" "$_b_v"
+    fi
+
+    local _detail_row=$((_list_start + _vph))
+    _btui_render_detail_at "$_detail_row" "$_w" "$_lw" "$_rw"
 }
 
 backup_tui() {
@@ -20768,6 +20886,11 @@ backup_tui() {
     _BTUI_CUR_L=0; _BTUI_TOP_L=0
     _BTUI_CUR_R=0; _BTUI_TOP_R=0
     _BTUI_USE_SCREEN=1
+    # [규칙] dms/pms/ums 재그리기 상태: dirty=1 이면 전체, 아니면 변경 행만 델타 렌더
+    _BTUI_DIRTY=1
+    _BTUI_LAST_CUR_L=-1; _BTUI_LAST_CUR_R=-1; _BTUI_LAST_PANE=-1
+    _BTUI_LAST_TOP_L=0;  _BTUI_LAST_TOP_R=0
+    _BTUI_LAST_MSG=""
     _BTUI_MSG="$(_btui_tr '좌/우 패널을 선택하고 Enter를 누르면 변수 입력 및 명령 미리보기가 열립니다.' 'Select an item and press Enter to configure parameters and preview command.')"
 
     # 세션 기본값 (재입력 최소화)
@@ -20783,20 +20906,38 @@ backup_tui() {
 
     _btui_init_items
 
-    local _old_trap _k _k2 _k3
+    local _old_trap _old_winch _k _k2 _k3
     _old_trap=$(trap -p INT)
+    _old_winch=$(trap -p WINCH)
     trap 'tput cnorm 2>/dev/null; stty sane 2>/dev/null; printf "\n"; return 0' INT
+    trap '_BTUI_DIRTY=1' WINCH 2>/dev/null
+
+    local _esc_t=1
+    [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && _esc_t=0.25
 
     tput civis 2>/dev/null
+    printf '\033[2J\033[H'
     while true; do
-        _btui_render
+        if [ "$_BTUI_DIRTY" = "1" ]; then
+            _btui_render
+        else
+            _btui_render_delta
+        fi
+        _BTUI_DIRTY=0
+        _BTUI_LAST_CUR_L=$_BTUI_CUR_L
+        _BTUI_LAST_CUR_R=$_BTUI_CUR_R
+        _BTUI_LAST_PANE=$_BTUI_PANE
+        _BTUI_LAST_TOP_L=$_BTUI_TOP_L
+        _BTUI_LAST_TOP_R=$_BTUI_TOP_R
+        _BTUI_LAST_MSG="${_BTUI_MSG:-}"
+
         stty -echo 2>/dev/null
         IFS= read -rsn1 _k </dev/tty
 
         if [ "$_k" = $'\x1b' ]; then
-            IFS= read -rsn1 -t 1 _k2 </dev/tty
+            IFS= read -rsn1 -t "$_esc_t" _k2 </dev/tty
             if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
-                IFS= read -rsn1 -t 1 _k3 </dev/tty
+                IFS= read -rsn1 -t "$_esc_t" _k3 </dev/tty
                 case "$_k3" in
                     A)
                         if [ "$_BTUI_PANE" = "0" ]; then
@@ -20812,8 +20953,8 @@ backup_tui() {
                             [ "$_BTUI_CUR_R" -lt $((_BTUI_R_CNT - 1)) ] && _BTUI_CUR_R=$((_BTUI_CUR_R + 1))
                         fi
                         ;;
-                    C) _BTUI_PANE=1 ;;
-                    D) _BTUI_PANE=0 ;;
+                    C) _BTUI_PANE=1; _BTUI_DIRTY=1 ;;
+                    D) _BTUI_PANE=0; _BTUI_DIRTY=1 ;;
                 esac
             else
                 # 단독 ESC 키 -> 종료
@@ -20824,9 +20965,9 @@ backup_tui() {
 
         case "$_k" in
             q|Q) break ;;
-            $'\t') _BTUI_PANE=$((1 - _BTUI_PANE)) ;;
-            1|h) _BTUI_PANE=0 ;;
-            2|l) _BTUI_PANE=1 ;;
+            $'\t') _BTUI_PANE=$((1 - _BTUI_PANE)); _BTUI_DIRTY=1 ;;
+            1|h) _BTUI_PANE=0; _BTUI_DIRTY=1 ;;
+            2|l) _BTUI_PANE=1; _BTUI_DIRTY=1 ;;
             k)
                 if [ "$_BTUI_PANE" = "0" ]; then
                     [ "$_BTUI_CUR_L" -gt 0 ] && _BTUI_CUR_L=$((_BTUI_CUR_L - 1))
@@ -20849,7 +20990,7 @@ backup_tui() {
                     _BTUI_MSG="$(_btui_tr '원격 장기작업 screen 기본 권장: OFF' 'Remote long-task screen default: OFF')"
                 fi
                 ;;
-            \?) _btui_show_help; tput civis 2>/dev/null ;;
+            \?) _btui_show_help; tput civis 2>/dev/null; _BTUI_DIRTY=1 ;;
             r|R) _BTUI_MSG="$(_btui_tr '화면을 새로고침했습니다.' 'Screen refreshed.')" ;;
             "")
                 if [ "$_BTUI_PANE" = "0" ]; then
@@ -20858,13 +20999,23 @@ backup_tui() {
                     _btui_run_remote "$_BTUI_CUR_R"
                 fi
                 tput civis 2>/dev/null
+                _BTUI_DIRTY=1
                 ;;
         esac
+
+        # 스크롤 오프셋/상태 메시지가 바뀌면 전체 재그리기 (헤더·프레임 동기화),
+        # 아니면 아래 델타 렌더가 변경된 2줄만 갱신한다.
+        _btui_layout
+        if [ "$_BTUI_TOP_L" != "$_BTUI_LAST_TOP_L" ] || [ "$_BTUI_TOP_R" != "$_BTUI_LAST_TOP_R" ] || \
+           [ "${_BTUI_MSG:-}" != "${_BTUI_LAST_MSG:-}" ]; then
+            _BTUI_DIRTY=1
+        fi
     done
 
     tput cnorm 2>/dev/null
     stty sane 2>/dev/null
     [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+    if [ -n "$_old_winch" ]; then eval "$_old_winch"; else trap - WINCH 2>/dev/null; fi
     printf '\n'
 }
 
