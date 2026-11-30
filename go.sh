@@ -20053,84 +20053,86 @@ _btui_p() {
 
 _btui_tr() {
     if [ "${GOLANG:-kr}" = "en" ]; then
-        printf '%s' "$2"
+        _BTUI_TR_OUT="$2"
     else
-        printf '%s' "$1"
+        _BTUI_TR_OUT="$1"
     fi
+    printf '%s' "$_BTUI_TR_OUT"
 }
+# [규칙] 렌더 핫패스에서 $(...) 서브셸 생성을 없애기 위한 global-out 헬퍼
+_btui_tr_into() { _BTUI_TR_OUT=""; _btui_tr "$1" "$2" >/dev/null; }
 
 # UTF-8 문자열을 터미널 표시 폭(한글/CJK=2칸, ASCII/박스문자=1칸)에 맞춰 자르고 우측 패딩
+# [규칙] TUI 렌더는 자식 프로세스(awk/sed)를 한 줄에 수십 번 띄우면 체감이 굼떠진다.
+# UTF-8 표시폭 계산을 순수 bash 내장(printf -v, substring)으로 처리해 프로세스 생성 0회.
+declare -A _BTUI_FIT_CACHE=()
 _btui_fit_cell() {
-    local _str="$1" _maxw="$2"
-    [ -z "$_maxw" ] || [ "$_maxw" -lt 1 ] && _maxw=1
-    printf '%s' "$_str" | LC_ALL=C awk -v maxw="$_maxw" '
-    function byte_val(ch) {
-        return ord[ch]
-    }
-    BEGIN {
-        for (i = 0; i < 256; i++) ord[sprintf("%c", i)] = i
-    }
-    {
-        s = $0
-        n = length(s)
-        i = 1
-        w = 0
-        out = ""
-        trunc = 0
-        # 1차 패스: 문자별(UTF-8 시퀀스별) 폭 계산
-        cnt = 0
-        while (i <= n) {
-            b1 = byte_val(substr(s, i, 1))
-            if (b1 < 128) {
-                clen = 1; cw = 1
-            } else if (b1 >= 192 && b1 < 224) {
-                clen = 2; cw = 1
-            } else if (b1 >= 224 && b1 < 240) {
-                clen = 3
-                b2 = (i + 1 <= n) ? byte_val(substr(s, i + 1, 1)) : 0
-                # E2 80..9F (화살표/박스선/기호) 는 1칸, 한글/CJK/전각(E3..EF)은 2칸
-                if (b1 == 226 && b2 >= 128 && b2 <= 159) cw = 1
-                else cw = 2
-            } else if (b1 >= 240) {
-                clen = 4; cw = 2
-            } else {
-                clen = 1; cw = 1
-            }
-            if (i + clen - 1 > n) clen = n - i + 1
-            cnt++
-            ch_arr[cnt] = substr(s, i, clen)
-            cw_arr[cnt] = cw
-            w += cw
-            i += clen
-        }
-        if (w <= maxw) {
-            out = s
-            pad = maxw - w
-        } else {
-            limit = (maxw > 2) ? (maxw - 2) : maxw
-            cw_sum = 0
-            out = ""
-            for (k = 1; k <= cnt; k++) {
-                if (cw_sum + cw_arr[k] > limit) break
-                out = out ch_arr[k]
-                cw_sum += cw_arr[k]
-            }
-            if (maxw > 2) {
-                out = out ".."
-                cw_sum += 2
-            }
-            pad = maxw - cw_sum
-        }
-        for (p = 0; p < pad; p++) out = out " "
-        printf "%s", out
-    }'
+    local _str="$1" _maxw="${2:-1}"
+    case "$_maxw" in ''|*[!0-9]*) _maxw=1 ;; esac
+    [ "$_maxw" -lt 1 ] && _maxw=1
+    # 렌더 중 같은 라벨/폭 반복 계산을 피하는 전역 캐시 (bash 4+ associative array)
+    local _key="$_maxw:$_str"
+    if [ -n "${_BTUI_FIT_CACHE[$_key]+x}" ]; then
+        _BTUI_FIT_OUT="${_BTUI_FIT_CACHE[$_key]}"
+        return 0
+    fi
+    local LC_ALL=C
+    if [ -z "$_str" ]; then _BTUI_FIT_OUT=""; return 0; fi
+    local _len=${#_str} _i=0 _b1=0 _b2=0 _clen=1 _cw=1
+    local -a _chars=() _widths=()
+    while [ "$_i" -lt "$_len" ]; do
+        printf -v _b1 '%d' "'${_str:_i:1}"
+        if [ "$_b1" -lt 128 ]; then
+            _clen=1; _cw=1
+        elif [ "$_b1" -lt 224 ]; then
+            _clen=2; _cw=1
+        elif [ "$_b1" -lt 240 ]; then
+            _clen=3
+            if [ $((_i + 1)) -lt "$_len" ]; then printf -v _b2 '%d' "'${_str:_i+1:1}"; else _b2=0; fi
+            # E2 80..9F(화살표/박스선/기호)=1칸, 한글/CJK/전각(E3..EF)=2칸
+            if [ "$_b1" -eq 226 ] && [ "$_b2" -ge 128 ] && [ "$_b2" -le 159 ]; then _cw=1; else _cw=2; fi
+        else
+            _clen=4; _cw=2
+        fi
+        if [ $((_i + _clen)) -gt "$_len" ]; then _clen=$((_len - _i)); fi
+        _chars+=("${_str:_i:$_clen}")
+        _widths+=("$_cw")
+        _i=$((_i + _clen))
+    done
+
+    local _w=0 _cnt=${#_chars[@]} _k=0
+    for ((_k = 0; _k < _cnt; _k++)); do _w=$((_w + ${_widths[_k]})); done
+    local _out="" _pad=0 _limit=0 _sum=0
+    if [ "$_w" -le "$_maxw" ]; then
+        for ((_k = 0; _k < _cnt; _k++)); do _out="${_out}${_chars[_k]}"; done
+        _pad=$((_maxw - _w))
+    else
+        if [ "$_maxw" -gt 2 ]; then _limit=$((_maxw - 2)); else _limit="$_maxw"; fi
+        for ((_k = 0; _k < _cnt; _k++)); do
+            if [ $((_sum + ${_widths[_k]})) -gt "$_limit" ]; then break; fi
+            _out="${_out}${_chars[_k]}"
+            _sum=$((_sum + ${_widths[_k]}))
+        done
+        if [ "$_maxw" -gt 2 ]; then _out="${_out}.."; _sum=$((_sum + 2)); fi
+        _pad=$((_maxw - _sum))
+    fi
+    while [ "$_pad" -gt 0 ]; do _out="${_out} "; _pad=$((_pad - 1)); done
+    _BTUI_FIT_OUT="$_out"
+    _BTUI_FIT_CACHE[$_key]="$_out"
+    printf '%s' "$_out"
 }
 
+_btui_fit_into() { _BTUI_FIT_OUT=""; _btui_fit_cell "$1" "$2" >/dev/null; }
+
 _btui_repeat() {
-    local _ch="$1" _n="$2"
-    [ "$_n" -le 0 ] && return 0
-    awk -v c="$_ch" -v n="$_n" 'BEGIN { s=""; for(i=0;i<n;i++) s=s c; printf "%s", s }'
+    local _ch="$1" _n="${2:-0}" _out=""
+    case "$_n" in ''|*[!0-9-]*) _BTUI_REP_OUT=""; return 0 ;; esac
+    [ "$_n" -le 0 ] && { _BTUI_REP_OUT=""; return 0; }
+    while [ "$_n" -gt 0 ]; do _out="${_out}${_ch}"; _n=$((_n - 1)); done
+    _BTUI_REP_OUT="$_out"
+    printf '%s' "$_out"
 }
+_btui_rep_into() { _BTUI_REP_OUT=""; _btui_repeat "$1" "$2" >/dev/null; }
 
 _btui_pause() {
     tput cnorm 2>/dev/null
@@ -20654,62 +20656,52 @@ _btui_layout() {
 
 _btui_render() {
     _btui_layout
-    local _cols="${_BTUI_COLS:-100}" _lines="${_BTUI_LINES:-24}"
-    local _w="$_BTUI_W"
-    local _lw="$_BTUI_LW" _rw="$_BTUI_RW"
-    local _vph="$_BTUI_VPH"
+    local _w="$_BTUI_W" _lw="$_BTUI_LW" _rw="$_BTUI_RW" _vph="$_BTUI_VPH"
 
     local _b_tl="┌" _b_tr="┐" _b_bl="└" _b_br="┘" _b_h="─" _b_v="│" _b_tm="┬" _b_bm="┴" _b_lm="├" _b_rm="┤" _b_x="┼"
     if [ "${_BTUI_ENC:-utf8}" = "euckr" ]; then
         _b_tl="+"; _b_tr="+"; _b_bl="+"; _b_br="+"; _b_h="-"; _b_v="|"; _b_tm="+"; _b_bm="+"; _b_lm="+"; _b_rm="+"; _b_x="+"
     fi
 
-    local _hl_full _hl_l _hl_r
-    _hl_full="$(_btui_repeat "$_b_h" $((_w - 2)))"
-    _hl_l="$(_btui_repeat "$_b_h" "$_lw")"
-    _hl_r="$(_btui_repeat "$_b_h" "$_rw")"
+    # [규칙] 렌더 핫패스: 자식 프로세스 0회, $(...) 서브셸 0회, printf 빌트인만 사용
+    _btui_rep_into "$_b_h" $((_w - 2)); local _hl_full="$_BTUI_REP_OUT"
+    _btui_rep_into "$_b_h" "$_lw"; local _hl_l="$_BTUI_REP_OUT"
+    _btui_rep_into "$_b_h" "$_rw"; local _hl_r="$_BTUI_REP_OUT"
 
     local _scr_badge=""
     if [ -n "${STY:-}" ]; then
-        _scr_badge="$(_btui_tr '[screen 내부]' '[in screen]')"
+        _btui_tr_into '[screen 내부]' '[in screen]'; _scr_badge="$_BTUI_TR_OUT"
     elif [ "${_BTUI_USE_SCREEN:-1}" = "1" ]; then
         _scr_badge="[screen:ON]"
     else
         _scr_badge="[screen:OFF]"
     fi
 
-    local _hdr_txt
-    _hdr_txt="$(_btui_tr " ◈ 통합 백업 스튜디오 (backup_tui)  |  호스트: ${_BTUI_HOST}  |  ${_scr_badge}" " ◈ Unified Backup Studio (backup_tui)  |  Host: ${_BTUI_HOST}  |  ${_scr_badge}")"
+    local _hdr_txt _hdr_fit _lf_hdr _rf_hdr
+    _btui_tr_into " ◈ 통합 백업 스튜디오 (backup_tui)  |  호스트: ${_BTUI_HOST}  |  ${_scr_badge}" " ◈ Unified Backup Studio (backup_tui)  |  Host: ${_BTUI_HOST}  |  ${_scr_badge}"
+    _hdr_txt="$_BTUI_TR_OUT"
+    _btui_tr_into " [1] 로컬 백업 (Local) [${_BTUI_L_CNT}]" " [1] Local Backup [${_BTUI_L_CNT}]"
+    _btui_fit_into "$_BTUI_TR_OUT" "$_lw"; _lf_hdr="$_BTUI_FIT_OUT"
+    _btui_tr_into " [2] 원격 백업 (Remote) [${_BTUI_R_CNT}]" " [2] Remote Backup [${_BTUI_R_CNT}]"
+    _btui_fit_into "$_BTUI_TR_OUT" "$_rw"; _rf_hdr="$_BTUI_FIT_OUT"
+    _btui_fit_into "$_hdr_txt" $((_w - 2)); _hdr_fit="$_BTUI_FIT_OUT"
 
-    local _lhdr _rhdr
-    _lhdr="$(_btui_tr " [1] 로컬 백업 (Local) [${_BTUI_L_CNT}]" " [1] Local Backup [${_BTUI_L_CNT}]")"
-    _rhdr="$(_btui_tr " [2] 원격 백업 (Remote) [${_BTUI_R_CNT}]" " [2] Remote Backup [${_BTUI_R_CNT}]")"
-
-    # [규칙] dms/pms와 동일: 전체 화면 지우기(\033[2J) 없이 커서만 홈으로 → 깜빡임 원천 제거
+    # [규칙] dms/pms와 동일: \033[2J 전체지움 없이 커서만 홈으로 → 깜빡임 없음
     printf '\033[H'
-    # 상단 헤더 프레임
-    _btui_p '\033[1;36m%s%s%s\033[0m\n' "$_b_tl" "$_hl_full" "$_b_tr"
-    _btui_p '\033[1;36m%s\033[1;37m%s\033[1;36m%s\033[0m\n' "$_b_v" "$(_btui_fit_cell "$_hdr_txt" $((_w - 2)))" "$_b_v"
-    _btui_p '\033[1;36m%s%s%s%s%s\033[0m\n' "$_b_lm" "$_hl_l" "$_b_tm" "$_hl_r" "$_b_rm"
+    printf '\033[1;36m%s%s%s\033[0m\033[K\n' "$_b_tl" "$_hl_full" "$_b_tr"
+    printf '\033[1;36m%s\033[1;37m%s\033[1;36m%s\033[0m\033[K\n' "$_b_v" "$_hdr_fit" "$_b_v"
+    printf '\033[1;36m%s%s%s%s%s\033[0m\033[K\n' "$_b_lm" "$_hl_l" "$_b_tm" "$_hl_r" "$_b_rm"
 
-    # 좌/우 패널 타이틀 행
     local _lc_hdr='\033[1;34m' _rc_hdr='\033[1;34m'
-    if [ "$_BTUI_PANE" = "0" ]; then
-        _lc_hdr='\033[1;46;97m'
-    else
-        _rc_hdr='\033[1;45;97m'
-    fi
-    _btui_p '\033[1;36m%s\033[0m'"${_lc_hdr}"'%s\033[0m\033[1;36m%s\033[0m'"${_rc_hdr}"'%s\033[0m\033[1;36m%s\033[0m\n' \
-        "$_b_v" "$(_btui_fit_cell "$_lhdr" "$_lw")" "$_b_v" "$(_btui_fit_cell "$_rhdr" "$_rw")" "$_b_v"
-    _btui_p '\033[1;36m%s%s%s%s%s\033[0m\n' "$_b_lm" "$_hl_l" "$_b_x" "$_hl_r" "$_b_rm"
+    if [ "$_BTUI_PANE" = "0" ]; then _lc_hdr='\033[1;46;97m'; else _rc_hdr='\033[1;45;97m'; fi
+    printf "\033[1;36m%s\033[0m${_lc_hdr}%s\033[0m\033[1;36m%s\033[0m${_rc_hdr}%s\033[0m\033[1;36m%s\033[0m\033[K\n" \
+        "$_b_v" "$_lf_hdr" "$_b_v" "$_rf_hdr" "$_b_v"
+    printf '\033[1;36m%s%s%s%s%s\033[0m\033[K\n' "$_b_lm" "$_hl_l" "$_b_x" "$_hl_r" "$_b_rm"
 
-    # 좌/우 2-pane 목록 행 렌더링
     local _row=0 _li _ri _ltxt _rtxt _lcol _rcol _lmark _rmark
     while [ "$_row" -lt "$_vph" ]; do
-        _li=$((_BTUI_TOP_L + _row))
-        _ri=$((_BTUI_TOP_R + _row))
-
-        if [ "$_li" -lt "$_BTUI_L_CNT" ]; then
+        _li=$((_BTUI_TOP_L + _row)); _ri=$((_BTUI_TOP_R + _row))
+        if [ "$_li" -ge 0 ] && [ "$_li" -lt "$_BTUI_L_CNT" ]; then
             if [ "$_BTUI_PANE" = "0" ] && [ "$_li" -eq "$_BTUI_CUR_L" ]; then
                 _lmark="> "; _lcol='\033[1;46;97m'
             elif [ "$_li" -eq "$_BTUI_CUR_L" ]; then
@@ -20717,13 +20709,11 @@ _btui_render() {
             else
                 _lmark="  "; _lcol='\033[0;37m'
             fi
-            _ltxt="$(_btui_fit_cell "${_lmark}${_BTUI_L_LABELS[$_li]}" "$_lw")"
+            _btui_fit_into "${_lmark}${_BTUI_L_LABELS[$_li]}" "$_lw"; _ltxt="$_BTUI_FIT_OUT"
         else
-            _lcol='\033[0m'
-            _ltxt="$(_btui_repeat " " "$_lw")"
+            _lcol='\033[0m'; _btui_rep_into " " "$_lw"; _ltxt="$_BTUI_REP_OUT"
         fi
-
-        if [ "$_ri" -lt "$_BTUI_R_CNT" ]; then
+        if [ "$_ri" -ge 0 ] && [ "$_ri" -lt "$_BTUI_R_CNT" ]; then
             if [ "$_BTUI_PANE" = "1" ] && [ "$_ri" -eq "$_BTUI_CUR_R" ]; then
                 _rmark="> "; _rcol='\033[1;45;97m'
             elif [ "$_ri" -eq "$_BTUI_CUR_R" ]; then
@@ -20731,41 +20721,42 @@ _btui_render() {
             else
                 _rmark="  "; _rcol='\033[0;37m'
             fi
-            _rtxt="$(_btui_fit_cell "${_rmark}${_BTUI_R_LABELS[$_ri]}" "$_rw")"
+            _btui_fit_into "${_rmark}${_BTUI_R_LABELS[$_ri]}" "$_rw"; _rtxt="$_BTUI_FIT_OUT"
         else
-            _rcol='\033[0m'
-            _rtxt="$(_btui_repeat " " "$_rw")"
+            _rcol='\033[0m'; _btui_rep_into " " "$_rw"; _rtxt="$_BTUI_REP_OUT"
         fi
-
-        _btui_p '\033[1;36m%s\033[0m'"${_lcol}"'%s\033[0m\033[1;36m%s\033[0m'"${_rcol}"'%s\033[0m\033[1;36m%s\033[0m\n' \
+        printf "\033[1;36m%s\033[0m${_lcol}%s\033[0m\033[1;36m%s\033[0m${_rcol}%s\033[0m\033[1;36m%s\033[0m\033[K\n" \
             "$_b_v" "$_ltxt" "$_b_v" "$_rtxt" "$_b_v"
         _row=$((_row + 1))
     done
 
-    # 하단 상세 설명 박스
-    local _sel_title="" _sel_desc=""
+    local _sel_title="" _sel_desc="" _st_fit _sd_fit
     if [ "$_BTUI_PANE" = "0" ]; then
-        _sel_title="[$(_btui_tr '로컬' 'Local')] ${_BTUI_L_LABELS[$_BTUI_CUR_L]}"
+        _btui_tr_into '로컬' 'Local'
+        _sel_title="[${_BTUI_TR_OUT}] ${_BTUI_L_LABELS[$_BTUI_CUR_L]}"
         _sel_desc="${_BTUI_L_DESCS[$_BTUI_CUR_L]}"
     else
-        _sel_title="[$(_btui_tr '원격' 'Remote')] ${_BTUI_R_LABELS[$_BTUI_CUR_R]}"
+        _btui_tr_into '원격' 'Remote'
+        _sel_title="[${_BTUI_TR_OUT}] ${_BTUI_R_LABELS[$_BTUI_CUR_R]}"
         _sel_desc="${_BTUI_R_DESCS[$_BTUI_CUR_R]}"
     fi
+    _btui_fit_into " $_sel_title" $((_w - 2)); _st_fit="$_BTUI_FIT_OUT"
+    _btui_fit_into " $_sel_desc" $((_w - 2)); _sd_fit="$_BTUI_FIT_OUT"
 
-    _btui_p '\033[1;36m%s%s%s%s%s\033[0m\n' "$_b_lm" "$_hl_l" "$_b_bm" "$_hl_r" "$_b_rm"
-    _btui_p '\033[1;36m%s\033[1;33m%s\033[1;36m%s\033[0m\n' "$_b_v" "$(_btui_fit_cell " $_sel_title" $((_w - 2)))" "$_b_v"
-    _btui_p '\033[1;36m%s\033[0;37m%s\033[1;36m%s\033[0m\n' "$_b_v" "$(_btui_fit_cell " $_sel_desc" $((_w - 2)))" "$_b_v"
-    _btui_p '\033[1;36m%s%s%s\033[0m\n' "$_b_bl" "$_hl_full" "$_b_br"
+    printf '\033[1;36m%s%s%s%s%s\033[0m\033[K\n' "$_b_lm" "$_hl_l" "$_b_bm" "$_hl_r" "$_b_rm"
+    printf '\033[1;36m%s\033[1;33m%s\033[1;36m%s\033[0m\033[K\n' "$_b_v" "$_st_fit" "$_b_v"
+    printf '\033[1;36m%s\033[0;37m%s\033[1;36m%s\033[0m\033[K\n' "$_b_v" "$_sd_fit" "$_b_v"
+    printf '\033[1;36m%s%s%s\033[0m\033[K\n' "$_b_bl" "$_hl_full" "$_b_br"
 
-    # 상태 메시지 및 단축키 바
     if [ -n "${_BTUI_MSG:-}" ]; then
-        _btui_p '\033[1;32m %s\033[0m\n' "$(_btui_fit_cell "$_BTUI_MSG" $((_w - 1)))"
+        _btui_fit_into "$_BTUI_MSG" $((_w - 1))
+        printf '\033[1;32m %s\033[0m\033[K\n' "$_BTUI_FIT_OUT"
     else
         printf '\033[K\n'
     fi
-    local _fkey
-    _fkey="$(_btui_tr ' ↑↓/jk:이동  ←→/Tab:좌우전환  1/2:패널  Enter:실행  s:screen토글  ?:도움말  q:종료' ' ↑↓/jk:Move  ←→/Tab:Switch Pane  1/2:Pane  Enter:Run  s:Screen  ?:Help  q:Quit')"
-    _btui_p '\033[2m%s\033[0m' "$(_btui_fit_cell "$_fkey" "$_w")"
+    _btui_tr_into ' ↑↓/jk:이동  ←→/Tab:좌우전환  1/2:패널  Enter:실행  s:screen토글  ?:도움말  q:종료' ' ↑↓/jk:Move  ←→/Tab:Switch Pane  1/2:Pane  Enter:Run  s:Screen  ?:Help  q:Quit'
+    _btui_fit_into "$_BTUI_TR_OUT" "$_w"
+    printf '\033[2m%s\033[0m\033[K' "$_BTUI_FIT_OUT"
     printf '\033[J'
 }
 
