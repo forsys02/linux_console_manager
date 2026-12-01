@@ -23607,6 +23607,1106 @@ lms() {
 }
 
 # ==============================================================================
+# [scms] Unified Screen & Tmux Session Studio
+# - Screen / Tmux / 프리셋·도구 3탭 통합 세션 관리 TUI
+# - 공통 256색 테마 엔진(_tui_theme_init) 적용, Bash 2.x/3.x+ 및 EUC-KR/UTF-8 호환
+# ==============================================================================
+
+_sc_p() {
+    local _fmt="$1"
+    shift
+    if [ "$_SC_ENC" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
+        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+    else
+        printf "$_fmt" "$@"
+    fi
+}
+
+_sc_leave_tui() {
+    tput cnorm 2>/dev/null
+    stty sane 2>/dev/null
+    printf '\033[2J\033[H'
+}
+
+_sc_enter_tui() {
+    tput civis 2>/dev/null
+    printf '\033[2J\033[H'
+    _SC_DIRTY=1
+}
+
+_sc_pause() {
+    _sc_p '\n\033[1;33m[아무 키나 누르면 scms 로 돌아갑니다...]\033[0m'
+    IFS= read -rsn1 _ </dev/tty
+}
+
+_sc_detect_env() {
+    _tui_theme_init
+    _SC_ENC="utf8"
+    _SC_HOST=$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo "host")
+    _SC_HAS_SCREEN=0
+    _SC_HAS_TMUX=0
+    _SC_SCR_VER="미설치"
+    _SC_TMX_VER="미설치"
+
+    if command -v screen >/dev/null 2>&1; then
+        _SC_HAS_SCREEN=1
+        _SC_SCR_VER=$(screen -v 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+/){print $i; exit}}')
+        [ -z "$_SC_SCR_VER" ] && _SC_SCR_VER="OK"
+    fi
+    if command -v tmux >/dev/null 2>&1; then
+        _SC_HAS_TMUX=1
+        _SC_TMX_VER=$(tmux -V 2>/dev/null | awk '{print $2; exit}')
+        [ -z "$_SC_TMX_VER" ] && _SC_TMX_VER="OK"
+    fi
+
+    local _loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
+    case "$_loc" in
+        *[Ee][Uu][Cc]*[Kk][Rr]*|*[Kk][Oo]_[Kk][Rr]|ko)
+            command -v iconv >/dev/null 2>&1 && _SC_ENC="euckr" ;;
+    esac
+}
+
+_sc_load_screen() {
+    _SC_S_ID=()
+    _SC_S_PID=()
+    _SC_S_NAME=()
+    _SC_S_STATE=()
+    _SC_S_TIME=()
+    _SC_S_CMD=()
+    _SC_S_CNT=0
+    _SC_CNT_ATT=0
+    _SC_CNT_DET=0
+    _SC_CNT_DEAD=0
+
+    [ "$_SC_HAS_SCREEN" = "1" ] || return 0
+
+    local _ps_tmp="/tmp/.go_scms_ps_$$"
+    ps -eo pid=,ppid=,etime=,args= 2>/dev/null > "$_ps_tmp"
+
+    local _raw_tmp="/tmp/.go_scms_ls_$$"
+    screen -ls 2>/dev/null | awk '
+        /^[[:space:]]+[0-9]+\.[^[:space:]]+/ {
+            line = $0
+            sub(/^[[:space:]]+/, "", line)
+            id = line
+            sub(/[[:space:]].*$/, "", id)
+            rest = line
+            sub(/^[^[:space:]]+[[:space:]]*/, "", rest)
+
+            st = "Other"
+            low = tolower(rest)
+            if (index(low, "dead") > 0) st = "Dead"
+            else if (index(low, "detached") > 0) st = "Detached"
+            else if (index(low, "attached") > 0) st = "Attached"
+
+            tm = "-"
+            if (match(rest, /\([0-9][^)]*\)/)) {
+                tm = substr(rest, RSTART + 1, RLENGTH - 2)
+            }
+            printf "%s\t%s\t%s\n", id, st, tm
+        }
+    ' > "$_raw_tmp"
+
+    local _id _st _tm _pid _nm _cmd _et
+    while IFS=$'\t' read -r _id _st _tm; do
+        [ -z "$_id" ] && continue
+        _pid="${_id%%.*}"
+        _nm="${_id#*.}"
+        _cmd=""
+        if [ "$_st" = "Dead" ]; then
+            _cmd="(wipe 필요)"
+            _SC_CNT_DEAD=$((_SC_CNT_DEAD + 1))
+        else
+            [ "$_st" = "Attached" ] && _SC_CNT_ATT=$((_SC_CNT_ATT + 1))
+            [ "$_st" = "Detached" ] && _SC_CNT_DET=$((_SC_CNT_DET + 1))
+            _cmd=$(awk -v spid="$_pid" '
+                {
+                    p = $1; pp = $2; et = $3
+                    $1 = ""; $2 = ""; $3 = ""
+                    sub(/^[[:space:]]+/, "", $0)
+                    cmd[p] = $0
+                    ppid[p] = pp
+                    etime[p] = et
+                    if (pp == spid) {
+                        c1[++n1] = p
+                    }
+                }
+                END {
+                    best = ""
+                    for (i = 1; i <= n1; i++) {
+                        cp = c1[i]
+                        for (p in ppid) {
+                            if (ppid[p] == cp) {
+                                if (best != "") best = best " | "
+                                best = best cmd[p]
+                            }
+                        }
+                    }
+                    if (best == "") {
+                        for (i = 1; i <= n1; i++) {
+                            cp = c1[i]
+                            if (best != "") best = best " | "
+                            best = best cmd[cp]
+                        }
+                    }
+                    if (best == "") best = "(idle)"
+                    print best
+                }
+            ' "$_ps_tmp" 2>/dev/null)
+            if [ -z "$_tm" ] || [ "$_tm" = "-" ]; then
+                _et=$(awk -v spid="$_pid" '$1 == spid {print $3; exit}' "$_ps_tmp" 2>/dev/null)
+                [ -n "$_et" ] && _tm="up ${_et}"
+            fi
+        fi
+
+        _SC_S_ID[$_SC_S_CNT]="$_id"
+        _SC_S_PID[$_SC_S_CNT]="$_pid"
+        _SC_S_NAME[$_SC_S_CNT]="$_nm"
+        _SC_S_STATE[$_SC_S_CNT]="$_st"
+        _SC_S_TIME[$_SC_S_CNT]="$_tm"
+        _SC_S_CMD[$_SC_S_CNT]="${_cmd:-(idle)}"
+        _SC_S_CNT=$((_SC_S_CNT + 1))
+    done < "$_raw_tmp"
+
+    rm -f "$_ps_tmp" "$_raw_tmp" 2>/dev/null
+}
+
+_sc_load_tmux() {
+    _SC_T_ID=()
+    _SC_T_WINS=()
+    _SC_T_STATE=()
+    _SC_T_TIME=()
+    _SC_T_CMD=()
+    _SC_T_CNT=0
+
+    [ "$_SC_HAS_TMUX" = "1" ] || return 0
+
+    local _raw_tmp="/tmp/.go_scms_tmx_$$"
+    tmux list-sessions -F '#{session_name}	#{session_windows}	#{?session_attached,Attached,Detached}	#{session_created_string}' 2>/dev/null > "$_raw_tmp"
+
+    local _id _wins _st _tm _cmd
+    while IFS=$'\t' read -r _id _wins _st _tm; do
+        [ -z "$_id" ] && continue
+        _cmd=$(tmux list-panes -t "$_id" -F '#{pane_current_command}' 2>/dev/null | paste -sd ',' - 2>/dev/null)
+        [ -z "$_cmd" ] && _cmd="(shell)"
+        _SC_T_ID[$_SC_T_CNT]="$_id"
+        _SC_T_WINS[$_SC_T_CNT]="${_wins}w"
+        _SC_T_STATE[$_SC_T_CNT]="$_st"
+        _SC_T_TIME[$_SC_T_CNT]="${_tm:--}"
+        _SC_T_CMD[$_SC_T_CNT]="$_cmd"
+        _SC_T_CNT=$((_SC_T_CNT + 1))
+    done < "$_raw_tmp"
+
+    rm -f "$_raw_tmp" 2>/dev/null
+}
+
+_sc_load_tools() {
+    _SC_X_KEY=()
+    _SC_X_NAME=()
+    _SC_X_DESC=()
+    _SC_X_ACT=()
+    _SC_X_CNT=0
+
+    _SC_X_KEY[0]="Monitor";    _SC_X_NAME[0]="Screen 3창 모니터링 세션 (top/iftop/pstree)";     _SC_X_DESC[0]="하나의 screen(m)에 top, iftop, pstree 창을 한 번에 띄웁니다";       _SC_X_ACT[0]="scr_mon"
+    _SC_X_KEY[1]="New-BG";     _SC_X_NAME[1]="백그라운드 데몬 Screen 실행 (-dmS)";              _SC_X_DESC[1]="지정한 명령/스크립트를 백그라운드 screen 세션으로 실행";            _SC_X_ACT[1]="scr_bg"
+    _SC_X_KEY[2]="New-Shell";  _SC_X_NAME[2]="명령 실행 후 bash 쉘 유지 Screen (-S)";           _SC_X_DESC[2]="명령 종료 후에도 출력 확인 가능하도록 bash 쉘 유지";               _SC_X_ACT[2]="scr_sh"
+    _SC_X_KEY[3]="Dump-All";   _SC_X_NAME[3]="모든 활성 Screen 세션 최근 100줄 순차 덤프";       _SC_X_DESC[3]="실행 중인 전체 screen 화면을 hardcopy로 순회 검토";                 _SC_X_ACT[3]="scr_dumpall"
+    _SC_X_KEY[4]="Reatt-Det";  _SC_X_NAME[4]="Detached Screen 일괄 재접속 (정순)";              _SC_X_DESC[4]="분리된 모든 screen 세션을 차례로 순회하며 재접속";                   _SC_X_ACT[4]="scr_reatt_f"
+    _SC_X_KEY[5]="Reatt-Rev";  _SC_X_NAME[5]="Detached Screen 일괄 재접속 (최신 역순)";          _SC_X_DESC[5]="가장 최근 생성/분리된 screen 세션부터 역순으로 재접속";              _SC_X_ACT[5]="scr_reatt_r"
+    _SC_X_KEY[6]="Reatt-All";  _SC_X_NAME[6]="전체 Screen 세션 순회 공유 접속 (-rx)";           _SC_X_DESC[6]="Attached/Detached 관계없이 모든 세션을 차례로 탐색";                 _SC_X_ACT[6]="scr_reatt_a"
+    _SC_X_KEY[7]="Clean-Det";  _SC_X_NAME[7]="Detached Screen 일괄 강제 종료";                  _SC_X_DESC[7]="분리 방치된 screen 세션들을 확인 후 일괄 종료(-X quit)";              _SC_X_ACT[7]="scr_cleandet"
+    _SC_X_KEY[8]="Wipe";       _SC_X_NAME[8]="Dead(좀비) Screen 세션 정리 (screen -wipe)";      _SC_X_DESC[8]="비정상 종료된 Dead 소켓 목록을 즉시 정리합니다";                    _SC_X_ACT[8]="scr_wipe"
+    _SC_X_KEY[9]="Config";     _SC_X_NAME[9]="~/.screenrc 설정 파일 편집 (vi2)";                _SC_X_DESC[9]="사용자 screen 환경 설정 파일을 vi2로 열어 편집합니다";                _SC_X_ACT[9]="scr_conf"
+    _SC_X_KEY[10]="Tmux-Mon";  _SC_X_NAME[10]="Tmux 4창 모니터링 세션 (bashtop/top/iftop/ps)";  _SC_X_DESC[10]="tmux UTF-8 모드로 4개 자원 모니터 창을 한 번에 실행";              _SC_X_ACT[10]="tmx_mon"
+    _SC_X_KEY[11]="Tmux-UTF8"; _SC_X_NAME[11]="Tmux 한글깨짐 방지 alias 등록 (~/.bashrc)";       _SC_X_DESC[11]="alias tmux='tmux -u' 를 ~/.bashrc 에 추가(중복 방지)";             _SC_X_ACT[11]="tmx_utf8"
+    _SC_X_CNT=12
+}
+
+_sc_load_all() {
+    _sc_load_screen
+    _sc_load_tmux
+    _sc_load_tools
+}
+
+_sc_build_view() {
+    _SC_VIEW=()
+    _SC_VCNT=0
+    local _i=0 _tot=0 _q _hay
+    _q=$(printf '%s' "$_SC_SEARCH" | tr '[:upper:]' '[:lower:]')
+
+    case "$_SC_TAB" in
+        0) _tot="$_SC_S_CNT" ;;
+        1) _tot="$_SC_T_CNT" ;;
+        2) _tot="$_SC_X_CNT" ;;
+    esac
+
+    while [ "$_i" -lt "$_tot" ]; do
+        if [ -z "$_q" ]; then
+            _SC_VIEW[$_SC_VCNT]="$_i"
+            _SC_VCNT=$((_SC_VCNT + 1))
+        else
+            case "$_SC_TAB" in
+                0) _hay=$(printf '%s %s %s %s' "${_SC_S_ID[$_i]}" "${_SC_S_STATE[$_i]}" "${_SC_S_TIME[$_i]}" "${_SC_S_CMD[$_i]}" | tr '[:upper:]' '[:lower:]') ;;
+                1) _hay=$(printf '%s %s %s %s' "${_SC_T_ID[$_i]}" "${_SC_T_STATE[$_i]}" "${_SC_T_TIME[$_i]}" "${_SC_T_CMD[$_i]}" | tr '[:upper:]' '[:lower:]') ;;
+                2) _hay=$(printf '%s %s %s' "${_SC_X_KEY[$_i]}" "${_SC_X_NAME[$_i]}" "${_SC_X_DESC[$_i]}" | tr '[:upper:]' '[:lower:]') ;;
+            esac
+            case "$_hay" in
+                *"$_q"*)
+                    _SC_VIEW[$_SC_VCNT]="$_i"
+                    _SC_VCNT=$((_SC_VCNT + 1))
+                    ;;
+            esac
+        fi
+        _i=$((_i + 1))
+    done
+
+    [ "$_SC_CUR" -ge "$_SC_VCNT" ] && _SC_CUR=$((_SC_VCNT > 0 ? _SC_VCNT - 1 : 0))
+    [ "$_SC_CUR" -lt 0 ] && _SC_CUR=0
+    if [ "$_SC_CUR" -lt "$_SC_TOP" ]; then
+        _SC_TOP="$_SC_CUR"
+    elif [ "$_SC_PAGE" -gt 0 ] && [ "$_SC_CUR" -ge $((_SC_TOP + _SC_PAGE)) ]; then
+        _SC_TOP=$((_SC_CUR - _SC_PAGE + 1))
+    fi
+    [ "$_SC_TOP" -lt 0 ] && _SC_TOP=0
+}
+
+_sc_render_row() {
+    local _vidx="$1" _is_cur="$2"
+    local _idx="${_SC_VIEW[$_vidx]}"
+    local _mark=" " _ico _col _bg="" _gap=" "
+
+    if [ "$_SC_TAB" = "0" ]; then
+        local _id="${_SC_S_ID[$_idx]}"
+        local _st="${_SC_S_STATE[$_idx]}"
+        local _tm="${_SC_S_TIME[$_idx]}"
+        local _cm="${_SC_S_CMD[$_idx]}"
+        if [ "$_SC_ENC" = "euckr" ]; then
+            _gap="  "
+            case "$_st" in
+                Detached) _ico="●"; _col="$_TUI_OK" ;;
+                Attached) _ico="◆"; _col="$_TUI_WARN" ;;
+                Dead)     _ico="×"; _col="$_TUI_ERR" ;;
+                *)        _ico="○"; _col="$_TUI_DIM" ;;
+            esac
+        else
+            case "$_st" in
+                Detached) _ico="🟢"; _col="$_TUI_OK" ;;
+                Attached) _ico="🟡"; _col="$_TUI_WARN" ;;
+                Dead)     _ico="🔴"; _col="$_TUI_ERR" ;;
+                *)        _ico="⚪"; _col="$_TUI_DIM" ;;
+            esac
+        fi
+
+        [ "${#_id}" -gt 24 ] && _id="${_id:0:23}~"
+        [ "${#_tm}" -gt 20 ] && _tm="${_tm:0:19}~"
+        local _cmax=$((_SC_COLS - 64))
+        [ "$_cmax" -lt 14 ] && _cmax=14
+        [ "${#_cm}" -gt "$_cmax" ] && _cm="${_cm:0:$((_cmax - 1))}~"
+
+        if [ "$_is_cur" = "1" ]; then
+            _mark="▶"
+            [ "$_st" = "Detached" ] && _bg="$_TUI_SEL_OK" || _bg="$_TUI_SEL_BG"
+            _sc_p "${_bg} %s %s${_gap}%-24s  %-9s  %-20s  %s\033[K${_TUI_RST}" "$_mark" "$_ico" "$_id" "$_st" "$_tm" "$_cm"
+        else
+            _sc_p "   %s${_gap}\033[1;37m%-24s${_TUI_RST}  ${_col}%-9s${_TUI_RST}  ${_TUI_DIM}%-20s${_TUI_RST}  ${_TUI_INFO}%s${_TUI_RST}\033[K" "$_ico" "$_id" "$_st" "$_tm" "$_cm"
+        fi
+    elif [ "$_SC_TAB" = "1" ]; then
+        local _id="${_SC_T_ID[$_idx]}"
+        local _wn="${_SC_T_WINS[$_idx]}"
+        local _st="${_SC_T_STATE[$_idx]}"
+        local _tm="${_SC_T_TIME[$_idx]}"
+        local _cm="${_SC_T_CMD[$_idx]}"
+        if [ "$_SC_ENC" = "euckr" ]; then
+            _gap="  "
+            [ "$_st" = "Detached" ] && { _ico="●"; _col="$_TUI_OK"; } || { _ico="◆"; _col="$_TUI_WARN"; }
+        else
+            [ "$_st" = "Detached" ] && { _ico="🟢"; _col="$_TUI_OK"; } || { _ico="🟡"; _col="$_TUI_WARN"; }
+        fi
+
+        [ "${#_id}" -gt 20 ] && _id="${_id:0:19}~"
+        [ "${#_tm}" -gt 20 ] && _tm="${_tm:0:19}~"
+        local _cmax=$((_SC_COLS - 66))
+        [ "$_cmax" -lt 14 ] && _cmax=14
+        [ "${#_cm}" -gt "$_cmax" ] && _cm="${_cm:0:$((_cmax - 1))}~"
+
+        if [ "$_is_cur" = "1" ]; then
+            _mark="▶"
+            [ "$_st" = "Detached" ] && _bg="$_TUI_SEL_OK" || _bg="$_TUI_SEL_BG"
+            _sc_p "${_bg} %s %s${_gap}%-20s  %-4s  %-9s  %-20s  %s\033[K${_TUI_RST}" "$_mark" "$_ico" "$_id" "$_wn" "$_st" "$_tm" "$_cm"
+        else
+            _sc_p "   %s${_gap}\033[1;37m%-20s${_TUI_RST}  ${_TUI_MAG}%-4s${_TUI_RST}  ${_col}%-9s${_TUI_RST}  ${_TUI_DIM}%-20s${_TUI_RST}  ${_TUI_INFO}%s${_TUI_RST}\033[K" "$_ico" "$_id" "$_wn" "$_st" "$_tm" "$_cm"
+        fi
+    else
+        local _ky="${_SC_X_KEY[$_idx]}"
+        local _nm="${_SC_X_NAME[$_idx]}"
+        local _ds="${_SC_X_DESC[$_idx]}"
+        [ "${#_nm}" -gt 38 ] && _nm="${_nm:0:37}~"
+        local _dmax=$((_SC_COLS - 56))
+        [ "$_dmax" -lt 14 ] && _dmax=14
+        [ "${#_ds}" -gt "$_dmax" ] && _ds="${_ds:0:$((_dmax - 1))}~"
+
+        if [ "$_is_cur" = "1" ]; then
+            _mark="▶"
+            _sc_p "${_TUI_SEL_OK} %s [%-9s]  %-38s  %s\033[K${_TUI_RST}" "$_mark" "$_ky" "$_nm" "$_ds"
+        else
+            _sc_p "   ${_TUI_KEY}[%-9s]${_TUI_RST}  \033[1;37m%-38s${_TUI_RST}  ${_TUI_DIM}%s${_TUI_RST}\033[K" "$_ky" "$_nm" "$_ds"
+        fi
+    fi
+}
+
+_sc_render_preview_box() {
+    [ "$_SC_PREVIEW" = "1" ] || return 0
+    local _pmax=$((_SC_COLS - 4))
+    [ "$_pmax" -lt 40 ] && _pmax=40
+    local _l1="" _l2="" _l3="" _hdr="미리보기"
+
+    if [ "$_SC_VCNT" -gt 0 ] && [ "$_SC_TAB" = "0" ]; then
+        local _idx="${_SC_VIEW[$_SC_CUR]}"
+        local _id="${_SC_S_ID[$_idx]}"
+        local _st="${_SC_S_STATE[$_idx]}"
+        _hdr="Screen 미리보기: ${_id} (${_st})"
+        if [ "$_st" != "Dead" ]; then
+            local _dtmp="/tmp/.go_scms_pv_$$"
+            screen -S "$_id" -X hardcopy "$_dtmp" 2>/dev/null
+            if [ -f "$_dtmp" ]; then
+                local _lines
+                _lines=$(grep -v '^[[:space:]]*$' "$_dtmp" 2>/dev/null | tail -n 3)
+                _l1=$(printf '%s\n' "$_lines" | sed -n '1p' | tr -cd '\11\40-\176\200-\377')
+                _l2=$(printf '%s\n' "$_lines" | sed -n '2p' | tr -cd '\11\40-\176\200-\377')
+                _l3=$(printf '%s\n' "$_lines" | sed -n '3p' | tr -cd '\11\40-\176\200-\377')
+                rm -f "$_dtmp" 2>/dev/null
+            fi
+        else
+            _l1="(Dead 세션 — [w] 키로 screen -wipe 정리 필요)"
+        fi
+    elif [ "$_SC_VCNT" -gt 0 ] && [ "$_SC_TAB" = "1" ]; then
+        local _idx="${_SC_VIEW[$_SC_CUR]}"
+        local _id="${_SC_T_ID[$_idx]}"
+        _hdr="Tmux 미리보기: ${_id}"
+        local _lines
+        _lines=$(tmux capture-pane -p -t "$_id" -S -30 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 3)
+        _l1=$(printf '%s\n' "$_lines" | sed -n '1p' | tr -cd '\11\40-\176\200-\377')
+        _l2=$(printf '%s\n' "$_lines" | sed -n '2p' | tr -cd '\11\40-\176\200-\377')
+        _l3=$(printf '%s\n' "$_lines" | sed -n '3p' | tr -cd '\11\40-\176\200-\377')
+    elif [ "$_SC_VCNT" -gt 0 ] && [ "$_SC_TAB" = "2" ]; then
+        local _idx="${_SC_VIEW[$_SC_CUR]}"
+        _hdr="도구 설명: ${_SC_X_NAME[$_idx]}"
+        _l1="${_SC_X_DESC[$_idx]}"
+        _l2="Enter 를 누르면 해당 도구/프리셋을 즉시 실행합니다."
+    fi
+
+    _sc_p "${_TUI_DIV}──${_TUI_RST} ${_TUI_INFO}[%s]${_TUI_RST} ${_TUI_DIV}────────────────────────────────────────────────${_TUI_RST}\033[K\n" "$_hdr"
+    _sc_p "  ${_TUI_DIM}%s${_TUI_RST}\033[K\n" "${_l1:0:$_pmax}"
+    _sc_p "  ${_TUI_DIM}%s${_TUI_RST}\033[K\n" "${_l2:0:$_pmax}"
+    _sc_p "  ${_TUI_DIM}%s${_TUI_RST}\033[K\n" "${_l3:0:$_pmax}"
+}
+
+_sc_render_full() {
+    local _TS_LINES="" _TS_COLS=""
+    _get_term_size
+    _SC_LINES="${_TS_LINES:-24}"
+    _SC_COLS="${_TS_COLS:-100}"
+    [ "$_SC_LINES" -lt 16 ] && _SC_LINES=16
+    [ "$_SC_COLS" -lt 74 ] && _SC_COLS=74
+
+    local _reserve=9
+    [ "$_SC_PREVIEW" = "1" ] && _reserve=13
+    _SC_PAGE=$((_SC_LINES - _reserve))
+    [ "$_SC_PAGE" -lt 5 ] && _SC_PAGE=5
+
+    if [ "$_SC_CUR" -lt "$_SC_TOP" ]; then
+        _SC_TOP="$_SC_CUR"
+    elif [ "$_SC_CUR" -ge $((_SC_TOP + _SC_PAGE)) ]; then
+        _SC_TOP=$((_SC_CUR - _SC_PAGE + 1))
+    fi
+    [ "$_SC_TOP" -lt 0 ] && _SC_TOP=0
+
+    printf '\033[H'
+    _sc_p "${_TUI_HDR_ACC} ◈ Screen & Session Studio [scms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}Screen:%s  Tmux:%s  ${_TUI_HDR_OK}Det:%d ${_TUI_HDR_WARN}Att:%d ${_TUI_HDR_ERR}Dead:%d\033[K${_TUI_RST}\n" \
+        "$_SC_HOST" "$_SC_SCR_VER" "$_SC_TMX_VER" "$_SC_CNT_DET" "$_SC_CNT_ATT" "$_SC_CNT_DEAD"
+
+    local _t0="$_TUI_TAB_OFF" _t1="$_TUI_TAB_OFF" _t2="$_TUI_TAB_OFF"
+    [ "$_SC_TAB" = "0" ] && _t0="$_TUI_TAB_ON"
+    [ "$_SC_TAB" = "1" ] && _t1="$_TUI_TAB_ON"
+    [ "$_SC_TAB" = "2" ] && _t2="$_TUI_TAB_ON"
+    local _pv_lbl="OFF"
+    [ "$_SC_PREVIEW" = "1" ] && _pv_lbl="ON"
+
+    _sc_p "${_t0} [1:Screen(%d)] ${_TUI_RST} ${_t1} [2:Tmux(%d)] ${_TUI_RST} ${_t2} [3:도구/프리셋(%d)] ${_TUI_RST}  ${_TUI_DIM}Tab/←→ 전환 · [p]미리보기:%s${_TUI_RST}\033[K\n" \
+        "$_SC_S_CNT" "$_SC_T_CNT" "$_SC_X_CNT" "$_pv_lbl"
+
+    if [ -n "$_SC_SEARCH" ]; then
+        _sc_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}──────────────────────────────────────────────${_TUI_RST}\033[K\n" "$_SC_SEARCH" "$_SC_VCNT"
+    else
+        _sc_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
+    fi
+
+    if [ "$_SC_TAB" = "0" ]; then
+        _sc_p "${_TUI_COL_HDR}   ST  %-24s  %-9s  %-20s  %s${_TUI_RST}\033[K\n" "PID.SESSION" "STATE" "STARTED / UP" "RUNNING CMD (CHILD)"
+    elif [ "$_SC_TAB" = "1" ]; then
+        _sc_p "${_TUI_COL_HDR}   ST  %-20s  %-4s  %-9s  %-20s  %s${_TUI_RST}\033[K\n" "SESSION" "WIN" "STATE" "CREATED" "PANES CMD"
+    else
+        _sc_p "${_TUI_COL_HDR}   %-11s  %-38s  %s${_TUI_RST}\033[K\n" "PRESET" "TOOL / ACTION" "DESCRIPTION"
+    fi
+
+    local _r=0 _vidx
+    if [ "$_SC_VCNT" -eq 0 ]; then
+        if [ "$_SC_TAB" = "0" ]; then
+            if [ "$_SC_HAS_SCREEN" = "0" ]; then
+                _sc_p "   ${_TUI_WARN}screen 이 설치되어 있지 않습니다. (설치: yyay screen)${_TUI_RST}\033[K\n"
+            else
+                _sc_p "   ${_TUI_DIM}실행 중인 screen 세션이 없습니다. [n] 새 세션 생성 · [m] 3창 모니터${_TUI_RST}\033[K\n"
+            fi
+        elif [ "$_SC_TAB" = "1" ]; then
+            if [ "$_SC_HAS_TMUX" = "0" ]; then
+                _sc_p "   ${_TUI_WARN}tmux 가 설치되어 있지 않습니다. (설치: yyay tmux)${_TUI_RST}\033[K\n"
+            else
+                _sc_p "   ${_TUI_DIM}실행 중인 tmux 세션이 없습니다. [n] 새 세션 생성 · [m] 4창 모니터${_TUI_RST}\033[K\n"
+            fi
+        else
+            _sc_p "   ${_TUI_DIM}검색 결과가 없습니다.${_TUI_RST}\033[K\n"
+        fi
+        _r=1
+        while [ "$_r" -lt "$_SC_PAGE" ]; do
+            printf '\033[K\n'
+            _r=$((_r + 1))
+        done
+    else
+        while [ "$_r" -lt "$_SC_PAGE" ]; do
+            _vidx=$((_SC_TOP + _r))
+            if [ "$_vidx" -lt "$_SC_VCNT" ]; then
+                if [ "$_vidx" -eq "$_SC_CUR" ]; then
+                    _sc_render_row "$_vidx" 1
+                else
+                    _sc_render_row "$_vidx" 0
+                fi
+                printf '\n'
+            else
+                printf '\033[K\n'
+            fi
+            _r=$((_r + 1))
+        done
+    fi
+
+    _sc_render_preview_box
+
+    _sc_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
+    if [ "$_SC_TAB" = "0" ]; then
+        _sc_p "${_TUI_KEY}[Enter]${_TUI_RST}공유접속(-x) ${_TUI_KEY}[a]${_TUI_RST}강제(-rd) ${_TUI_KEY}[n]${_TUI_RST}새세션 ${_TUI_KEY}[d/D]${_TUI_RST}덤프 ${_TUI_KEY}[c]${_TUI_RST}명령전송 ${_TUI_KEY}[k/Del]${_TUI_RST}종료 ${_TUI_KEY}[w]${_TUI_RST}wipe ${_TUI_KEY}[q]${_TUI_RST}종료\033[K\n"
+        _sc_p "${_TUI_DIM}[p]미리보기토글 · [s/S]Detached순회(정/역순) · [K]Detached일괄종료 · [m]3창모니터 · [e].screenrc · [/]검색 · [?]도움말${_TUI_RST}\033[K\n"
+    elif [ "$_SC_TAB" = "1" ]; then
+        _sc_p "${_TUI_KEY}[Enter]${_TUI_RST}접속(attach) ${_TUI_KEY}[n]${_TUI_RST}새세션 ${_TUI_KEY}[d]${_TUI_RST}화면캡처 ${_TUI_KEY}[c]${_TUI_RST}명령전송 ${_TUI_KEY}[k/Del]${_TUI_RST}세션종료 ${_TUI_KEY}[K]${_TUI_RST}서버종료 ${_TUI_KEY}[m]${_TUI_RST}4창모니터 ${_TUI_KEY}[q]${_TUI_RST}종료\033[K\n"
+        _sc_p "${_TUI_DIM}[p]미리보기토글 · [1~3/Tab]탭전환 · [/]검색 · [r]새로고침 · [?]도움말${_TUI_RST}\033[K\n"
+    else
+        _sc_p "${_TUI_KEY}[Enter]${_TUI_RST}도구 실행 ${_TUI_KEY}[1~3/Tab]${_TUI_RST}탭전환 ${_TUI_KEY}[/]${_TUI_RST}검색 ${_TUI_KEY}[r]${_TUI_RST}새로고침 ${_TUI_KEY}[?]${_TUI_RST}도움말 ${_TUI_KEY}[q]${_TUI_RST}종료\033[K\n"
+        _sc_p "${_TUI_DIM}기존 [x] screen / [xx] tmux 메뉴의 핵심 일괄 작업·프리셋을 원클릭으로 실행합니다${_TUI_RST}\033[K\n"
+    fi
+    _sc_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_SC_MSG:-}"
+    _SC_DIRTY=0
+    _SC_PREV_CUR="$_SC_CUR"
+    _SC_PREV_TOP="$_SC_TOP"
+}
+
+_sc_render_delta() {
+    if [ "$_SC_DIRTY" = "1" ] || [ "$_SC_PREV_TOP" -ne "$_SC_TOP" ] || [ "$_SC_PREVIEW" = "1" ]; then
+        _sc_render_full
+        return
+    fi
+    if [ "$_SC_PREV_CUR" -ne "$_SC_CUR" ] && [ "$_SC_VCNT" -gt 0 ]; then
+        local _orow=$((5 + _SC_PREV_CUR - _SC_TOP))
+        local _nrow=$((5 + _SC_CUR - _SC_TOP))
+        printf '\033[%d;1H' "$_orow"
+        _sc_render_row "$_SC_PREV_CUR" 0
+        printf '\033[%d;1H' "$_nrow"
+        _sc_render_row "$_SC_CUR" 1
+        _SC_PREV_CUR="$_SC_CUR"
+    fi
+}
+
+_sc_act_screen_monitor() {
+    _sc_leave_tui
+    local _c=('top' 'iftop' 'sh -c "pstree; exec bash"')
+    screen -dmS m ${_c[0]}
+    local _x
+    for _x in "${_c[@]:1}"; do
+        screen -S m -X screen
+        screen -S m -X stuff "${_x}"$'\n'
+    done
+    screen -r m
+    _sc_enter_tui
+    _sc_load_all; _sc_build_view
+    _SC_MSG="✔ 3창 모니터링 세션(m) 실행/복귀 완료"
+}
+
+_sc_act_tmux_monitor() {
+    if [ "$_SC_HAS_TMUX" = "0" ]; then
+        _SC_MSG="✖ tmux 가 설치되어 있지 않습니다 (yyay tmux)"
+        _SC_DIRTY=1
+        return 1
+    fi
+    _sc_leave_tui
+    tmux new-session -u -d 'bashtop' \; new-window 'top' \; new-window 'iftop' \; new-window 'sh -c "pstree; exec bash"' \; attach
+    _sc_enter_tui
+    _sc_load_all; _sc_build_view
+    _SC_MSG="✔ Tmux 4창 모니터링 세션 실행/복귀 완료"
+}
+
+_sc_act_screen_new() {
+    local _mode="$1"
+    _sc_leave_tui
+    if [ -z "$_mode" ]; then
+        _sc_p "${_TUI_HDR_ACC} ◈ 새 Screen 세션 생성 \033[K${_TUI_RST}\n\n"
+        _sc_p "  [1] 일반 대화형 세션 생성 (screen -S 이름)\n"
+        _sc_p "  [2] 백그라운드 데몬 명령 실행 (screen -dmS 이름 sh -c '명령')\n"
+        _sc_p "  [3] 명령 실행 후 bash 쉘 유지 (screen -S 이름 sh -c '명령;/bin/bash')\n"
+        _sc_p "  [0] 취소\n\n"
+        printf "선택 [1-3, 기본=1]: "
+        IFS= read -r _mode </dev/tty
+        [ -z "$_mode" ] && _mode="1"
+    fi
+    case "$_mode" in
+        1)
+            local _nm=""
+            printf "새 세션 이름 (예: work): "
+            IFS= read -r _nm </dev/tty
+            if [ -n "$_nm" ]; then
+                screen -S "$_nm"
+                _SC_MSG="✔ Screen 세션 생성/복귀: ${_nm}"
+            else
+                _SC_MSG="취소되었습니다."
+            fi
+            ;;
+        2)
+            local _cmd="" _nm=""
+            printf "백그라운드 실행할 명령/스크립트: "
+            IFS= read -r _cmd </dev/tty
+            if [ -n "$_cmd" ]; then
+                local _def_nm
+                _def_nm=$(basename "${_cmd%% *}" 2>/dev/null || echo "job")
+                printf "세션 이름 (기본: %s): " "$_def_nm"
+                IFS= read -r _nm </dev/tty
+                [ -z "$_nm" ] && _nm="$_def_nm"
+                screen -dmS "$_nm" sh -c "$_cmd"
+                _SC_MSG="✔ 백그라운드 세션 시작됨: ${_nm} (${_cmd})"
+            else
+                _SC_MSG="취소되었습니다."
+            fi
+            ;;
+        3)
+            local _cmd="" _nm=""
+            printf "실행 후 쉘을 유지할 명령/스크립트: "
+            IFS= read -r _cmd </dev/tty
+            if [ -n "$_cmd" ]; then
+                local _def_nm
+                _def_nm=$(basename "${_cmd%% *}" 2>/dev/null || echo "job")
+                printf "세션 이름 (기본: %s): " "$_def_nm"
+                IFS= read -r _nm </dev/tty
+                [ -z "$_nm" ] && _nm="$_def_nm"
+                screen -S "$_nm" sh -c "${_cmd};/bin/bash"
+                _SC_MSG="✔ 세션 실행/복귀: ${_nm}"
+            else
+                _SC_MSG="취소되었습니다."
+            fi
+            ;;
+        *)
+            _SC_MSG="취소되었습니다."
+            ;;
+    esac
+    _sc_enter_tui
+    _sc_load_all; _sc_build_view
+}
+
+_sc_act_screen_dump() {
+    local _id="$1"
+    local _dtmp="/tmp/.go_scms_dump_$$"
+    _sc_leave_tui
+    rm -f "$_dtmp" 2>/dev/null
+    screen -S "$_id" -X hardcopy -h "$_dtmp" 2>/dev/null
+    if [ -f "$_dtmp" ]; then
+        if declare -f cpipe >/dev/null 2>&1; then
+            cat "$_dtmp" | cpipe | less -RX +G
+        else
+            less -RX +G "$_dtmp"
+        fi
+        rm -f "$_dtmp" 2>/dev/null
+        _SC_MSG="✔ 화면 덤프 확인 완료: ${_id}"
+    else
+        _sc_p "${_TUI_ERR}[실패] hardcopy 덤프를 생성할 수 없습니다: %s${_TUI_RST}\n" "$_id"
+        _sc_pause
+        _SC_MSG="✖ 덤프 실패: ${_id}"
+    fi
+    _sc_enter_tui
+}
+
+_sc_act_screen_dump_all() {
+    _sc_leave_tui
+    local _dtmp="/tmp/.go_scms_dump_$$"
+    local _i=0 _id _st _cnt=0
+    while [ "$_i" -lt "$_SC_S_CNT" ]; do
+        _id="${_SC_S_ID[$_i]}"
+        _st="${_SC_S_STATE[$_i]}"
+        if [ "$_st" != "Dead" ]; then
+            _cnt=$((_cnt + 1))
+            printf '\033[1;36m=== [%s] (%s) ========================================\033[0m\n' "$_id" "$_st"
+            rm -f "$_dtmp" 2>/dev/null
+            screen -S "$_id" -X hardcopy -h "$_dtmp" 2>/dev/null
+            if [ -f "$_dtmp" ]; then
+                if declare -f cpipe >/dev/null 2>&1; then
+                    tail -n 60 "$_dtmp" | cpipe
+                else
+                    tail -n 60 "$_dtmp"
+                fi
+                rm -f "$_dtmp" 2>/dev/null
+            fi
+            printf '\033[1;33m=== end of %s [Enter=다음 / q=중단]: \033[0m' "$_id"
+            local _ans=""
+            IFS= read -r _ans </dev/tty
+            [ "$_ans" = "q" ] || [ "$_ans" = "Q" ] && break
+        fi
+        _i=$((_i + 1))
+    done
+    [ "$_cnt" -eq 0 ] && { _sc_p "덤프할 활성 Screen 세션이 없습니다.\n"; _sc_pause; }
+    _sc_enter_tui
+    _SC_MSG="✔ 전체 Screen 세션 순차 덤프 완료 (${_cnt}건)"
+}
+
+_sc_act_screen_send_cmd() {
+    local _id="$1"
+    _sc_leave_tui
+    _sc_p "${_TUI_HDR_ACC} ◈ 원격 명령 전송 (screen -X stuff): %s \033[K${_TUI_RST}\n\n" "$_id"
+    local _cmd="" _show=""
+    printf "전송할 명령어 (빈 값=취소): "
+    IFS= read -r _cmd </dev/tty
+    if [ -n "$_cmd" ]; then
+        screen -S "$_id" -X stuff "${_cmd}$(printf '\r')"
+        printf "전송 직후 실행 결과를 화면 덤프로 확인할까요? [Y/n]: "
+        IFS= read -r _show </dev/tty
+        if ! printf '%s' "$_show" | grep -qE '^[Nn]$'; then
+            sleep 1
+            local _dtmp="/tmp/.go_scms_dump_$$"
+            rm -f "$_dtmp" 2>/dev/null
+            screen -S "$_id" -X hardcopy -h "$_dtmp" 2>/dev/null
+            if [ -f "$_dtmp" ]; then
+                if declare -f cpipe >/dev/null 2>&1; then
+                    tail -n 40 "$_dtmp" | cpipe
+                else
+                    tail -n 40 "$_dtmp"
+                fi
+                rm -f "$_dtmp" 2>/dev/null
+            fi
+            _sc_pause
+        fi
+        _SC_MSG="✔ 명령 전송 완료 → ${_id}: ${_cmd}"
+    else
+        _SC_MSG="취소되었습니다."
+    fi
+    _sc_enter_tui
+    _sc_load_all; _sc_build_view
+}
+
+_sc_act_screen_reattach_loop() {
+    local _mode="$1"
+    _sc_leave_tui
+    local _list=""
+    case "$_mode" in
+        fwd) _list=$(screen -ls 2>/dev/null | grep Detached | awk '{print $1}') ;;
+        rev) _list=$(screen -ls 2>/dev/null | grep Detached | awk '{print $1}' | tac 2>/dev/null || screen -ls 2>/dev/null | grep Detached | awk '{print $1}') ;;
+        all) _list=$(screen -ls 2>/dev/null | grep tached | awk '{print $1}') ;;
+    esac
+    if [ -z "$_list" ]; then
+        _sc_p "대상 Screen 세션이 없습니다.\n"
+        _sc_pause
+    else
+        local _s
+        for _s in $_list; do
+            printf '\033[1;36m>>> 접속: %s (Ctrl+A, D 로 다음 세션)\033[0m\n' "$_s"
+            sleep 1
+            screen -rx "$_s"
+        done
+    fi
+    _sc_enter_tui
+    _sc_load_all; _sc_build_view
+    _SC_MSG="✔ Screen 순회 재접속(${_mode}) 완료"
+}
+
+_sc_act_screen_clean_detached() {
+    _sc_leave_tui
+    local _list
+    _list=$(screen -ls 2>/dev/null | grep Detached | awk '{print $1}')
+    if [ -z "$_list" ]; then
+        _sc_p "종료할 Detached 세션이 없습니다.\n"
+        _sc_pause
+        _sc_enter_tui
+        _SC_MSG="종료할 Detached 세션 없음"
+        return 0
+    fi
+    _sc_p "${_TUI_WARN}[경고] 아래 Detached Screen 세션을 모두 강제 종료(-X quit)합니다:${_TUI_RST}\n\n"
+    printf '%s\n' "$_list"
+    printf "\n정말 모두 종료할까요? [y/N]: "
+    local _ans=""
+    IFS= read -r _ans </dev/tty
+    if printf '%s' "$_ans" | grep -qE '^[Yy]$'; then
+        local _s _cnt=0
+        for _s in $_list; do
+            screen -S "$_s" -X quit 2>/dev/null
+            _cnt=$((_cnt + 1))
+        done
+        _SC_MSG="✔ Detached Screen ${_cnt}건 일괄 종료 완료"
+    else
+        _SC_MSG="취소되었습니다."
+    fi
+    _sc_enter_tui
+    _sc_load_all; _sc_build_view
+}
+
+_sc_act_tool_run() {
+    local _act="$1"
+    case "$_act" in
+        scr_mon)      _sc_act_screen_monitor ;;
+        scr_bg)       _sc_act_screen_new 2 ;;
+        scr_sh)       _sc_act_screen_new 3 ;;
+        scr_dumpall)  _sc_act_screen_dump_all ;;
+        scr_reatt_f)  _sc_act_screen_reattach_loop fwd ;;
+        scr_reatt_r)  _sc_act_screen_reattach_loop rev ;;
+        scr_reatt_a)  _sc_act_screen_reattach_loop all ;;
+        scr_cleandet) _sc_act_screen_clean_detached ;;
+        scr_wipe)
+            screen -wipe >/dev/null 2>&1
+            _sc_load_all; _sc_build_view
+            _SC_MSG="✔ screen -wipe (Dead 세션 정리) 완료"
+            _SC_DIRTY=1
+            ;;
+        scr_conf)
+            _sc_leave_tui
+            if declare -f vi2 >/dev/null 2>&1; then
+                vi2 ~/.screenrc
+            else
+                vi ~/.screenrc
+            fi
+            _sc_enter_tui
+            _SC_MSG="✔ ~/.screenrc 편집 완료"
+            ;;
+        tmx_mon)      _sc_act_tmux_monitor ;;
+        tmx_utf8)
+            if grep -q "alias tmux='tmux -u'" "$HOME/.bashrc" 2>/dev/null; then
+                _SC_MSG="✔ 이미 ~/.bashrc 에 alias tmux='tmux -u' 가 등록되어 있습니다"
+            else
+                echo "alias tmux='tmux -u'" >> "$HOME/.bashrc"
+                _SC_MSG="✔ ~/.bashrc 에 alias tmux='tmux -u' 추가 완료"
+            fi
+            _SC_DIRTY=1
+            ;;
+    esac
+}
+
+scms() {
+    _sc_detect_env
+    _SC_TAB=0
+    _SC_CUR=0
+    _SC_TOP=0
+    _SC_PREV_CUR=0
+    _SC_PREV_TOP=0
+    _SC_PAGE=12
+    _SC_SEARCH=""
+    _SC_PREVIEW=0
+    _SC_DIRTY=1
+
+    _sc_load_all
+    _sc_build_view
+    _SC_MSG="✔ Screen & Session Studio 준비 완료 (Enter=접속 · n=새세션 · d=덤프 · c=명령전송 · p=미리보기 · ?=도움말)"
+
+    local _old_trap _k _k2 _k3 _k4 _idx _id _st _ans _cmd _nm
+    _old_trap=$(trap -p INT)
+    trap 'tput cnorm 2>/dev/null; stty sane 2>/dev/null; rm -f /tmp/.go_scms_*_$$ 2>/dev/null; printf "\n"; return 0' INT
+
+    tput civis 2>/dev/null
+    printf '\033[2J\033[H'
+
+    while true; do
+        _sc_render_delta
+        stty -echo 2>/dev/null
+        IFS= read -rsn1 _k </dev/tty
+
+        if [ "$_k" = $'\x1b' ]; then
+            IFS= read -rsn1 -t 1 _k2 </dev/tty
+            if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                IFS= read -rsn1 -t 1 _k3 </dev/tty
+                case "$_k3" in
+                    A) [ "$_SC_CUR" -gt 0 ] && _SC_CUR=$((_SC_CUR - 1)) ;;
+                    B) [ "$_SC_CUR" -lt $((_SC_VCNT - 1)) ] && _SC_CUR=$((_SC_CUR + 1)) ;;
+                    C) _SC_TAB=$(( (_SC_TAB + 1) % 3 )); _SC_CUR=0; _SC_TOP=0; _sc_build_view; _SC_DIRTY=1 ;;
+                    D) _SC_TAB=$(( (_SC_TAB + 2) % 3 )); _SC_CUR=0; _SC_TOP=0; _sc_build_view; _SC_DIRTY=1 ;;
+                    H) _SC_CUR=0 ;;
+                    F) _SC_CUR=$((_SC_VCNT > 0 ? _SC_VCNT - 1 : 0)) ;;
+                    5) IFS= read -rsn1 -t 1 _k4 </dev/tty
+                       _SC_CUR=$((_SC_CUR - _SC_PAGE)); [ "$_SC_CUR" -lt 0 ] && _SC_CUR=0 ;;
+                    6) IFS= read -rsn1 -t 1 _k4 </dev/tty
+                       _SC_CUR=$((_SC_CUR + _SC_PAGE)); [ "$_SC_CUR" -ge "$_SC_VCNT" ] && _SC_CUR=$((_SC_VCNT > 0 ? _SC_VCNT - 1 : 0)) ;;
+                    3) IFS= read -rsn1 -t 1 _k4 </dev/tty
+                       _k="k"
+                       ;;
+                esac
+                if [ "$_k" != "k" ]; then
+                    if [ "$_SC_CUR" -lt "$_SC_TOP" ]; then _SC_TOP="$_SC_CUR"
+                    elif [ "$_SC_CUR" -ge $((_SC_TOP + _SC_PAGE)) ]; then _SC_TOP=$((_SC_CUR - _SC_PAGE + 1))
+                    fi
+                    continue
+                fi
+            else
+                if [ -n "$_SC_SEARCH" ]; then
+                    _SC_SEARCH=""; _SC_CUR=0; _SC_TOP=0; _sc_build_view; _SC_DIRTY=1
+                fi
+                continue
+            fi
+        fi
+
+        case "$_k" in
+            q|Q) break ;;
+            $'\t')
+                _SC_TAB=$(( (_SC_TAB + 1) % 3 ))
+                _SC_CUR=0; _SC_TOP=0; _sc_build_view; _SC_DIRTY=1
+                ;;
+            1) _SC_TAB=0; _SC_CUR=0; _SC_TOP=0; _sc_build_view; _SC_DIRTY=1 ;;
+            2) _SC_TAB=1; _SC_CUR=0; _SC_TOP=0; _sc_build_view; _SC_DIRTY=1 ;;
+            3) _SC_TAB=2; _SC_CUR=0; _SC_TOP=0; _sc_build_view; _SC_DIRTY=1 ;;
+            j)
+                if [ "$_SC_CUR" -lt $((_SC_VCNT - 1)) ]; then
+                    _SC_CUR=$((_SC_CUR + 1))
+                    [ "$_SC_CUR" -ge $((_SC_TOP + _SC_PAGE)) ] && _SC_TOP=$((_SC_CUR - _SC_PAGE + 1))
+                fi
+                ;;
+            p|P)
+                [ "$_SC_PREVIEW" = "1" ] && _SC_PREVIEW=0 || _SC_PREVIEW=1
+                _SC_DIRTY=1
+                ;;
+            /)
+                tput cnorm 2>/dev/null; stty echo 2>/dev/null
+                _sc_p '\n검색어 입력 (빈 값=초기화): '
+                IFS= read -r _SC_SEARCH </dev/tty
+                _SC_CUR=0; _SC_TOP=0; _sc_build_view; _SC_DIRTY=1; tput civis 2>/dev/null
+                ;;
+            r|R)
+                _sc_detect_env; _sc_load_all; _sc_build_view
+                _SC_MSG="✔ 세션 목록 새로고침 완료 (Screen:${_SC_S_CNT}, Tmux:${_SC_T_CNT})"
+                _SC_DIRTY=1
+                ;;
+            "")
+                if [ "$_SC_VCNT" -gt 0 ]; then
+                    _idx="${_SC_VIEW[$_SC_CUR]}"
+                    if [ "$_SC_TAB" = "0" ]; then
+                        _id="${_SC_S_ID[$_idx]}"; _st="${_SC_S_STATE[$_idx]}"
+                        if [ "$_st" = "Dead" ]; then
+                            screen -wipe >/dev/null 2>&1
+                            _sc_load_all; _sc_build_view
+                            _SC_MSG="✔ Dead 세션이어서 screen -wipe 로 정리했습니다: ${_id}"
+                            _SC_DIRTY=1
+                        else
+                            _sc_leave_tui
+                            screen -x "$_id"
+                            _sc_enter_tui
+                            _sc_load_all; _sc_build_view
+                            _SC_MSG="✔ Screen 세션에서 복귀: ${_id}"
+                        fi
+                    elif [ "$_SC_TAB" = "1" ]; then
+                        _id="${_SC_T_ID[$_idx]}"
+                        _sc_leave_tui
+                        tmux attach -t "$_id"
+                        _sc_enter_tui
+                        _sc_load_all; _sc_build_view
+                        _SC_MSG="✔ Tmux 세션에서 복귀: ${_id}"
+                    else
+                        _sc_act_tool_run "${_SC_X_ACT[$_idx]}"
+                    fi
+                fi
+                ;;
+            a|A)
+                if [ "$_SC_VCNT" -gt 0 ]; then
+                    _idx="${_SC_VIEW[$_SC_CUR]}"
+                    if [ "$_SC_TAB" = "0" ]; then
+                        _id="${_SC_S_ID[$_idx]}"; _st="${_SC_S_STATE[$_idx]}"
+                        if [ "$_st" = "Dead" ]; then
+                            _SC_MSG="✖ Dead 세션은 접속 불가 — [w] 로 wipe 하세요"
+                            _SC_DIRTY=1
+                        else
+                            _sc_leave_tui
+                            screen -rd "$_id"
+                            _sc_enter_tui
+                            _sc_load_all; _sc_build_view
+                            _SC_MSG="✔ 강제 재접속(-rd) 후 복귀: ${_id}"
+                        fi
+                    elif [ "$_SC_TAB" = "1" ]; then
+                        _id="${_SC_T_ID[$_idx]}"
+                        _sc_leave_tui
+                        tmux attach -d -t "$_id"
+                        _sc_enter_tui
+                        _sc_load_all; _sc_build_view
+                        _SC_MSG="✔ Tmux 강제 재접속(-d) 후 복귀: ${_id}"
+                    fi
+                fi
+                ;;
+            n|N)
+                if [ "$_SC_TAB" = "0" ]; then
+                    [ "$_SC_HAS_SCREEN" = "1" ] && _sc_act_screen_new "" || { _SC_MSG="✖ screen 미설치"; _SC_DIRTY=1; }
+                elif [ "$_SC_TAB" = "1" ]; then
+                    if [ "$_SC_HAS_TMUX" = "1" ]; then
+                        _sc_leave_tui
+                        printf "새 Tmux 세션 이름 (빈 값=기본): "
+                        IFS= read -r _nm </dev/tty
+                        if [ -n "$_nm" ]; then
+                            tmux -u new-session -s "$_nm"
+                        else
+                            tmux -u
+                        fi
+                        _sc_enter_tui
+                        _sc_load_all; _sc_build_view
+                        _SC_MSG="✔ Tmux 세션 생성/복귀 완료"
+                    else
+                        _SC_MSG="✖ tmux 미설치 (yyay tmux)"; _SC_DIRTY=1
+                    fi
+                fi
+                ;;
+            d)
+                if [ "$_SC_VCNT" -gt 0 ]; then
+                    _idx="${_SC_VIEW[$_SC_CUR]}"
+                    if [ "$_SC_TAB" = "0" ]; then
+                        _sc_act_screen_dump "${_SC_S_ID[$_idx]}"
+                    elif [ "$_SC_TAB" = "1" ]; then
+                        _id="${_SC_T_ID[$_idx]}"
+                        _sc_leave_tui
+                        if declare -f cpipe >/dev/null 2>&1; then
+                            tmux capture-pane -p -t "$_id" -S -300 2>/dev/null | cpipe | less -RX +G
+                        else
+                            tmux capture-pane -p -t "$_id" -S -300 2>/dev/null | less -RX +G
+                        fi
+                        _sc_enter_tui
+                        _SC_MSG="✔ Tmux 화면 캡처 확인 완료: ${_id}"
+                    fi
+                fi
+                ;;
+            D)
+                [ "$_SC_TAB" = "0" ] && _sc_act_screen_dump_all
+                ;;
+            c|C)
+                if [ "$_SC_VCNT" -gt 0 ]; then
+                    _idx="${_SC_VIEW[$_SC_CUR]}"
+                    if [ "$_SC_TAB" = "0" ]; then
+                        [ "${_SC_S_STATE[$_idx]}" != "Dead" ] && _sc_act_screen_send_cmd "${_SC_S_ID[$_idx]}" || { _SC_MSG="✖ Dead 세션에는 명령 전송 불가"; _SC_DIRTY=1; }
+                    elif [ "$_SC_TAB" = "1" ]; then
+                        _id="${_SC_T_ID[$_idx]}"
+                        _sc_leave_tui
+                        printf "Tmux [%s] 에 전송할 명령 (빈 값=취소): " "$_id"
+                        IFS= read -r _cmd </dev/tty
+                        if [ -n "$_cmd" ]; then
+                            tmux send-keys -t "$_id" "$_cmd" C-m
+                            _SC_MSG="✔ Tmux 명령 전송 완료 → ${_id}: ${_cmd}"
+                        else
+                            _SC_MSG="취소되었습니다."
+                        fi
+                        _sc_enter_tui
+                        _sc_load_all; _sc_build_view
+                    fi
+                fi
+                ;;
+            k)
+                if [ "$_SC_VCNT" -gt 0 ] && [ "$_SC_TAB" != "2" ]; then
+                    _idx="${_SC_VIEW[$_SC_CUR]}"
+                    if [ "$_SC_TAB" = "0" ]; then
+                        _id="${_SC_S_ID[$_idx]}"
+                        tput cnorm 2>/dev/null; stty echo 2>/dev/null
+                        _sc_p '\n정말 Screen [%s] 세션을 종료(-X quit)할까요? [y/N]: ' "$_id"
+                        IFS= read -r _ans </dev/tty
+                        if printf '%s' "$_ans" | grep -qE '^[Yy]$'; then
+                            screen -S "$_id" -X quit 2>/dev/null
+                            _sc_load_all; _sc_build_view
+                            _SC_MSG="✔ Screen 세션 종료됨: ${_id}"
+                        else
+                            _SC_MSG="취소되었습니다."
+                        fi
+                        tput civis 2>/dev/null; _SC_DIRTY=1
+                    elif [ "$_SC_TAB" = "1" ]; then
+                        _id="${_SC_T_ID[$_idx]}"
+                        tput cnorm 2>/dev/null; stty echo 2>/dev/null
+                        _sc_p '\n정말 Tmux [%s] 세션을 종료할까요? [y/N]: ' "$_id"
+                        IFS= read -r _ans </dev/tty
+                        if printf '%s' "$_ans" | grep -qE '^[Yy]$'; then
+                            tmux kill-session -t "$_id" 2>/dev/null
+                            _sc_load_all; _sc_build_view
+                            _SC_MSG="✔ Tmux 세션 종료됨: ${_id}"
+                        else
+                            _SC_MSG="취소되었습니다."
+                        fi
+                        tput civis 2>/dev/null; _SC_DIRTY=1
+                    fi
+                fi
+                ;;
+            K)
+                if [ "$_SC_TAB" = "0" ]; then
+                    _sc_act_screen_clean_detached
+                elif [ "$_SC_TAB" = "1" ] && [ "$_SC_HAS_TMUX" = "1" ]; then
+                    tput cnorm 2>/dev/null; stty echo 2>/dev/null
+                    _sc_p '\n정말 Tmux 서버 전체(모든 세션)를 종료(kill-server)할까요? [y/N]: '
+                    IFS= read -r _ans </dev/tty
+                    if printf '%s' "$_ans" | grep -qE '^[Yy]$'; then
+                        tmux kill-server 2>/dev/null
+                        _sc_load_all; _sc_build_view
+                        _SC_MSG="✔ Tmux 서버 전체 종료 완료"
+                    else
+                        _SC_MSG="취소되었습니다."
+                    fi
+                    tput civis 2>/dev/null; _SC_DIRTY=1
+                fi
+                ;;
+            w|W)
+                if [ "$_SC_HAS_SCREEN" = "1" ]; then
+                    screen -wipe >/dev/null 2>&1
+                    _sc_load_all; _sc_build_view
+                    _SC_MSG="✔ screen -wipe (Dead 세션 정리) 완료"
+                    _SC_DIRTY=1
+                fi
+                ;;
+            s) [ "$_SC_TAB" = "0" ] && _sc_act_screen_reattach_loop fwd ;;
+            S) [ "$_SC_TAB" = "0" ] && _sc_act_screen_reattach_loop rev ;;
+            m|M)
+                if [ "$_SC_TAB" = "1" ]; then
+                    _sc_act_tmux_monitor
+                else
+                    _sc_act_screen_monitor
+                fi
+                ;;
+            e|E)
+                _sc_act_tool_run scr_conf
+                ;;
+            \?|h)
+                _sc_leave_tui
+                _sc_p "${_TUI_HDR_ACC} ◈ Screen & Session Studio [scms] 단축키 도움말 \033[K${_TUI_RST}\n\n"
+                _sc_p "  ${_TUI_KEY}[1/2/3/Tab/←→]${_TUI_RST} : 탭 전환 (1:Screen · 2:Tmux · 3:도구/프리셋)\n"
+                _sc_p "  ${_TUI_KEY}[↑↓/j/PgUp/Dn]${_TUI_RST} : 목록 이동          ${_TUI_KEY}[p]${_TUI_RST}      : 하단 3줄 실시간 미리보기 토글\n"
+                _sc_p "  ${_TUI_KEY}[Enter]${_TUI_RST}        : 공유 접속(-x) / Tmux attach / 도구 실행\n"
+                _sc_p "  ${_TUI_KEY}[a]${_TUI_RST}            : 강제 재접속(-rd / tmux attach -d)\n"
+                _sc_p "  ${_TUI_KEY}[n]${_TUI_RST}            : 새 세션 생성 (일반 / 백그라운드 -dmS / 쉘유지)\n"
+                _sc_p "  ${_TUI_KEY}[d / D]${_TUI_RST}        : 선택 세션 화면 덤프 / 전체 활성 세션 순차 덤프\n"
+                _sc_p "  ${_TUI_KEY}[c]${_TUI_RST}            : 선택 세션에 원격 명령 전송(-X stuff) & 결과 확인\n"
+                _sc_p "  ${_TUI_KEY}[k / Del]${_TUI_RST}      : 선택 세션 종료 (-X quit / kill-session)\n"
+                _sc_p "  ${_TUI_KEY}[K]${_TUI_RST}            : Detached 세션 일괄 종료 / Tmux kill-server\n"
+                _sc_p "  ${_TUI_KEY}[w]${_TUI_RST}            : Dead(좀비) Screen 세션 정리 (screen -wipe)\n"
+                _sc_p "  ${_TUI_KEY}[s / S]${_TUI_RST}        : Detached 세션 순회 재접속 (s=정순 / S=최신역순)\n"
+                _sc_p "  ${_TUI_KEY}[m]${_TUI_RST}            : 모니터링 멀티창 세션 실행 (Screen 3창 / Tmux 4창)\n"
+                _sc_p "  ${_TUI_KEY}[e]${_TUI_RST}            : ~/.screenrc 편집 (vi2)\n"
+                _sc_p "  ${_TUI_KEY}[/] [ESC] [r]${_TUI_RST}  : 검색 필터 / 검색 해제 / 목록 새로고침   ${_TUI_KEY}[q]${_TUI_RST} : 종료\n"
+                _sc_pause
+                _sc_enter_tui
+                ;;
+        esac
+    done
+
+    tput cnorm 2>/dev/null
+    stty sane 2>/dev/null
+    rm -f /tmp/.go_scms_*_$$ 2>/dev/null
+    [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+    printf '\n'
+}
+
+# ==============================================================================
 # 상위 통합 TUI 관리 허브: tms (Unified TUI Control Center)
 # - 모든 Unified TUI 스튜디오(nms/dms/pms/ums/backup_tui/dkms/pxms)를 한 화면에서
 #   실시간 상태 요약과 함께 일괄 선택·실행(종료 후 자동 복귀)하는 마스터 허브
@@ -23739,7 +24839,24 @@ _tm_load_items() {
     _TM_BADGE[7]="W:${_lm_w} D:${_lm_d} M:${_lm_m}"
     _TM_DESC[7]="Apache/Nginx·PHP-FPM·DB·Postfix/Dovecot·BIND·SSL·FTP·구축가이드 통합"
 
-    _TM_TOTAL=8
+    # 9. Screen & Tmux Session Studio (scms)
+    local _sc_st="off" _sc_b="미설치" _sc_tot=0 _sc_det=0 _tx_tot=0
+    if command -v screen >/dev/null 2>&1; then
+        _sc_st="ready"
+        _sc_tot=$(screen -ls 2>/dev/null | grep -cE '^[[:space:]]+[0-9]+\.' 2>/dev/null || echo 0)
+        _sc_det=$(screen -ls 2>/dev/null | grep -ci 'detached' 2>/dev/null || echo 0)
+        _sc_b="SCR:${_sc_tot}(D:${_sc_det})"
+    fi
+    if command -v tmux >/dev/null 2>&1; then
+        _sc_st="ready"
+        _tx_tot=$(tmux list-sessions 2>/dev/null | wc -l | tr -d ' ')
+        [ "$_sc_b" = "미설치" ] && _sc_b="TMX:${_tx_tot}" || _sc_b="${_sc_b} TMX:${_tx_tot}"
+    fi
+    _TM_KEYS[8]="9"; _TM_FN[8]="scms"; _TM_NAMES[8]="Screen & Session Studio [scms]"; _TM_STATE[8]="$_sc_st"
+    _TM_BADGE[8]="$_sc_b"
+    _TM_DESC[8]="Screen/Tmux 세션 접속·덤프·미리보기·원격명령·wipe·3창모니터 통합"
+
+    _TM_TOTAL=9
 }
 
 _tm_build_view() {
@@ -23815,7 +24932,7 @@ _tm_render_full() {
     printf '\033[H'
     _tm_p "${_TUI_HDR_ACC} ◈ Unified TUI Control Center [tms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}OS:%s  Load:%s  MEM:%s\033[K${_TUI_RST}\n" \
         "$_TM_HOST" "${_TM_OS:0:28}" "$_TM_LOAD" "$_TM_MEM"
-    _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: 8] ${_TUI_RST}  ${_TUI_INFO}원클릭 번호 [1~8] 또는 ↑↓ + Enter 로 진입 (종료 시 허브 자동 복귀)${_TUI_RST}\033[K\n"
+    _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: 9] ${_TUI_RST}  ${_TUI_INFO}원클릭 번호 [1~9] 또는 ↑↓ + Enter 로 진입 (종료 시 허브 자동 복귀)${_TUI_RST}\033[K\n"
     if [ -n "$_TM_SEARCH" ]; then
         _tm_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}──────────────────────────────────────────────${_TUI_RST}\033[K\n" "$_TM_SEARCH" "$_TM_VCNT"
     else
@@ -23839,8 +24956,8 @@ _tm_render_full() {
     done
 
     _tm_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
-    _tm_p "${_TUI_KEY}[Enter]${_TUI_RST}실행  ${_TUI_KEY}[1-8]${_TUI_RST}스튜디오 즉시점프  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[r]${_TUI_RST}상태새로고침  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q]${_TUI_RST}종료\033[K\n"
-    _tm_p "${_TUI_DIM}Direct CLI: nms(네트워크) · dms(데몬) · pms(패키지) · ums(사용자) · backup_tui(백업) · dkms(도커) · pxms(PVE) · lms(LAMP/메일)${_TUI_RST}\033[K\n"
+    _tm_p "${_TUI_KEY}[Enter]${_TUI_RST}실행  ${_TUI_KEY}[1-9]${_TUI_RST}스튜디오 즉시점프  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[r]${_TUI_RST}상태새로고침  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q]${_TUI_RST}종료\033[K\n"
+    _tm_p "${_TUI_DIM}Direct CLI: nms(네트워크)·dms(데몬)·pms(패키지)·ums(사용자)·backup_tui(백업)·dkms(도커)·pxms(PVE)·lms(LAMP)·scms(세션)${_TUI_RST}\033[K\n"
     _tm_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_TM_MSG:-}"
     _TM_DIRTY=0
     _TM_PREV_CUR="$_TM_CUR"
@@ -23887,7 +25004,7 @@ tms() {
     _TM_DIRTY=1
     _tm_load_items
     _tm_build_view
-    _TM_MSG="✔ Unified TUI Hub 준비 완료 ([1~8] 즉시실행, ↑↓+Enter, / 검색, q 종료)"
+    _TM_MSG="✔ Unified TUI Hub 준비 완료 ([1~9] 즉시실행, ↑↓+Enter, / 검색, q 종료)"
 
     local _old_trap _k _k2 _k3 _idx
     _old_trap=$(trap -p INT)
@@ -23923,7 +25040,7 @@ tms() {
             q|Q) break ;;
             k) [ "$_TM_CUR" -gt 0 ] && _TM_CUR=$((_TM_CUR - 1)) ;;
             j) [ "$_TM_CUR" -lt $((_TM_VCNT - 1)) ] && _TM_CUR=$((_TM_CUR + 1)) ;;
-            1|2|3|4|5|6|7|8)
+            1|2|3|4|5|6|7|8|9)
                 _tm_launch $((_k - 1))
                 ;;
             "")
@@ -23946,7 +25063,7 @@ tms() {
             \?|h)
                 tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
                 _tm_p "${_TUI_HDR_ACC} ◈ Unified TUI Control Center [tms] 도움말 \033[K${_TUI_RST}\n\n"
-                _tm_p "  ${_TUI_KEY}[1~8]${_TUI_RST}     : 해당 Unified TUI 스튜디오 즉시 실행 (종료 시 tms 로 복귀)\n"
+                _tm_p "  ${_TUI_KEY}[1~9]${_TUI_RST}     : 해당 Unified TUI 스튜디오 즉시 실행 (종료 시 tms 로 복귀)\n"
                 _tm_p "  ${_TUI_KEY}[↑↓/j/k]${_TUI_RST}  : 스튜디오 선택 이동     ${_TUI_KEY}[Enter]${_TUI_RST} : 선택 스튜디오 실행\n"
                 _tm_p "  ${_TUI_KEY}[/]${_TUI_RST}       : 키워드 필터            ${_TUI_KEY}[ESC]${_TUI_RST}   : 검색 초기화\n"
                 _tm_p "  ${_TUI_KEY}[r]${_TUI_RST}       : 실시간 상태 새로고침   ${_TUI_KEY}[q]${_TUI_RST}     : 종료\n\n"
