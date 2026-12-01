@@ -22507,6 +22507,1106 @@ nms() {
 }
 
 # ==============================================================================
+# 통합 LAMP & 호스팅 스택 스튜디오 TUI: lms (LAMP & Hosting Stack Studio)
+# - 6개 탭: [1]StackStatus [2]Web&PHP [3]Mail&DNS [4]DB&SSL&FTP [5]SetupFlows [6]AllMenus
+# - 호스팅 서버 구성(Apache/Nginx/PHP-FPM/MariaDB/MySQL/Postfix/Sendmail/Dovecot/
+#   Roundcube/BIND/Certbot/SSL/vsftpd/proftpd/aaPanel/OS별 구축 가이드)을
+#   단일 Unified TUI 에서 실시간 상태진단·설정편집·서비스제어·서브메뉴 실행까지 통합
+# - 공통 256색 테마 엔진(_tui_theme_init) 적용, Bash 3.x+ 및 EUC-KR/UTF-8 완벽 호환
+# ==============================================================================
+
+_lm_p() {
+    local _fmt="$1"
+    shift
+    if [ "$_LM_ENC" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
+        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+    else
+        printf "$_fmt" "$@"
+    fi
+}
+
+_lm_pause() {
+    tput cnorm 2>/dev/null
+    stty echo 2>/dev/null
+    _lm_p '\n\033[1;33m[아무 키나 누르면 lms 로 돌아갑니다...]\033[0m'
+    IFS= read -rsn1 _ </dev/tty
+}
+
+_lm_detect_env() {
+    _tui_theme_init
+    _LM_ENC="utf8"
+    _LM_HOST=$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo "host")
+    _LM_OS=$(awk -F= '/^PRETTY_NAME=/{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || uname -s)
+
+    local _loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
+    case "$_loc" in
+        *[Ee][Uu][Cc]*[Kk][Rr]*|*[Kk][Oo]_[Kk][Rr]|ko)
+            command -v iconv >/dev/null 2>&1 && _LM_ENC="euckr" ;;
+    esac
+    return 0
+}
+
+_lm_svc_state() {
+    local _s="$1"
+    if command -v systemctl >/dev/null 2>&1; then
+        if systemctl is-active "$_s" >/dev/null 2>&1; then
+            echo "active"; return 0
+        fi
+        if systemctl list-unit-files "${_s}.service" 2>/dev/null | grep -q "${_s}\.service"; then
+            echo "inactive"; return 0
+        fi
+    fi
+    if [ -x "/etc/init.d/$_s" ]; then
+        if "/etc/init.d/$_s" status >/dev/null 2>&1; then
+            echo "active"; return 0
+        fi
+        echo "inactive"; return 0
+    fi
+    if pgrep -x "$_s" >/dev/null 2>&1; then
+        echo "active"; return 0
+    fi
+    echo "missing"
+}
+
+_lm_svc_ctrl() {
+    local _svc="$1" _act="$2"
+    if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files "${_svc}.service" 2>/dev/null | grep -q "${_svc}\.service"; then
+        systemctl "$_act" "$_svc"
+        return $?
+    elif [ -x "/etc/init.d/$_svc" ]; then
+        "/etc/init.d/$_svc" "$_act"
+        return $?
+    elif command -v service >/dev/null 2>&1; then
+        service "$_svc" "$_act"
+        return $?
+    fi
+    return 1
+}
+
+_lm_edit_file() {
+    local _f="$1"
+    [ -z "$_f" ] && return 1
+    if [ ! -e "$_f" ]; then
+        _LM_MSG="✖ 파일 없음: ${_f}"
+        return 1
+    fi
+    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+    if declare -f vi2 >/dev/null 2>&1; then
+        vi2 "$_f"
+    elif command -v vi >/dev/null 2>&1; then
+        vi "$_f"
+    else
+        ${EDITOR:-nano} "$_f"
+    fi
+    _LM_MSG="✔ 설정 파일 편집 완료: ${_f}"
+    return 0
+}
+
+_lm_load_summary() {
+    _LM_WEB_SVC="-"; _LM_WEB_ST="OFF"
+    local _s _st
+    for _s in httpd apache2 nginx; do
+        _st=$(_lm_svc_state "$_s")
+        if [ "$_st" = "active" ]; then
+            _LM_WEB_SVC="$_s"; _LM_WEB_ST="ON"; break
+        elif [ "$_st" = "inactive" ] && [ "$_LM_WEB_SVC" = "-" ]; then
+            _LM_WEB_SVC="$_s"; _LM_WEB_ST="OFF"
+        fi
+    done
+
+    _LM_DB_SVC="-"; _LM_DB_ST="OFF"
+    for _s in mariadb mysqld mysql; do
+        _st=$(_lm_svc_state "$_s")
+        if [ "$_st" = "active" ]; then
+            _LM_DB_SVC="$_s"; _LM_DB_ST="ON"; break
+        elif [ "$_st" = "inactive" ] && [ "$_LM_DB_SVC" = "-" ]; then
+            _LM_DB_SVC="$_s"; _LM_DB_ST="OFF"
+        fi
+    done
+
+    _LM_MAIL_SVC="-"; _LM_MAIL_ST="OFF"
+    for _s in postfix sendmail dovecot; do
+        _st=$(_lm_svc_state "$_s")
+        if [ "$_st" = "active" ]; then
+            _LM_MAIL_SVC="$_s"; _LM_MAIL_ST="ON"; break
+        elif [ "$_st" = "inactive" ] && [ "$_LM_MAIL_SVC" = "-" ]; then
+            _LM_MAIL_SVC="$_s"; _LM_MAIL_ST="OFF"
+        fi
+    done
+
+    _LM_DNS_SVC="-"; _LM_DNS_ST="OFF"
+    for _s in named bind9; do
+        _st=$(_lm_svc_state "$_s")
+        if [ "$_st" = "active" ]; then
+            _LM_DNS_SVC="$_s"; _LM_DNS_ST="ON"; break
+        elif [ "$_st" = "inactive" ] && [ "$_LM_DNS_SVC" = "-" ]; then
+            _LM_DNS_SVC="$_s"; _LM_DNS_ST="OFF"
+        fi
+    done
+
+    _LM_PHP_VER="-"
+    if command -v php >/dev/null 2>&1; then
+        _LM_PHP_VER=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null || php -v 2>/dev/null | awk 'NR==1{print $2}')
+    fi
+    [ -z "$_LM_PHP_VER" ] && _LM_PHP_VER="-"
+}
+
+_lm_load_tab() {
+    _LM_IDS=()
+    _LM_NAMES=()
+    _LM_STATE=()
+    _LM_COL2=()
+    _LM_COL3=()
+    _LM_META=()
+    _LM_TOTAL=0
+
+    local _s _role _ports _st _pid _mem _f _sz _mt _line _f1 _f2 _f3 _f4 _dom _end _days _mq _cnt _u _list
+
+    case "$_LM_TAB" in
+        1) # StackStatus: Core LAMP / Mail / DNS / FTP / Security Services
+            while IFS='|' read -r _s _role _ports; do
+                [ -z "$_s" ] && continue
+                _st=$(_lm_svc_state "$_s")
+                [ "$_st" = "missing" ] && continue
+                _pid=$(pgrep -xo "$_s" 2>/dev/null || pgrep -f "/$_s" 2>/dev/null | head -n1)
+                _cnt=$(pgrep -c "$_s" 2>/dev/null || echo 0)
+                if [ "$_st" = "active" ]; then
+                    _LM_STATE[$_LM_TOTAL]="up"
+                    _LM_COL2[$_LM_TOTAL]="ACTIVE (proc:${_cnt})"
+                else
+                    _LM_STATE[$_LM_TOTAL]="down"
+                    _LM_COL2[$_LM_TOTAL]="INACTIVE"
+                fi
+                _LM_IDS[$_LM_TOTAL]="$_s"
+                _LM_NAMES[$_LM_TOTAL]="${_s} [${_role}]"
+                _LM_COL3[$_LM_TOTAL]="Ports:${_ports}  PID:${_pid:--}"
+                _LM_META[$_LM_TOTAL]="svc|${_s}|${_role}|${_st}"
+                _LM_TOTAL=$((_LM_TOTAL + 1))
+            done << 'EOF'
+httpd|WEB/Apache|80,443
+apache2|WEB/Apache|80,443
+nginx|WEB/Nginx|80,443
+php-fpm|PHP-FPM|sock/9000
+mariadb|DB/MariaDB|3306
+mysqld|DB/MySQL|3306
+mysql|DB/MySQL|3306
+postfix|MAIL/SMTP|25,465,587
+sendmail|MAIL/SMTP|25
+dovecot|MAIL/IMAP|110,143,993,995
+named|DNS/BIND|53
+bind9|DNS/BIND|53
+vsftpd|FTP/vsftpd|21
+proftpd|FTP/ProFTPD|21
+fail2ban|SEC/Fail2ban|-
+firewalld|SEC/Firewall|-
+ufw|SEC/UFW|-
+EOF
+            # Multi PHP-FPM systemd units (remi / debian php*-fpm)
+            if command -v systemctl >/dev/null 2>&1; then
+                for _u in $(systemctl list-unit-files --type=service --no-legend 2>/dev/null | awk '{print $1}' | grep -E '^(php[0-9.]+-fpm|php[0-9]+-php-fpm)\.service$' | sed 's/\.service$//'); do
+                    _st=$(_lm_svc_state "$_u")
+                    [ "$_st" = "active" ] && _LM_STATE[$_LM_TOTAL]="up" || _LM_STATE[$_LM_TOTAL]="down"
+                    _LM_IDS[$_LM_TOTAL]="$_u"
+                    _LM_NAMES[$_LM_TOTAL]="${_u} [PHP-FPM]"
+                    _LM_COL2[$_LM_TOTAL]=$(printf '%s' "$_st" | tr '[:lower:]' '[:upper:]')
+                    _LM_COL3[$_LM_TOTAL]="Multi-PHP FPM Pool Service"
+                    _LM_META[$_LM_TOTAL]="svc|${_u}|PHP-FPM|${_st}"
+                    _LM_TOTAL=$((_LM_TOTAL + 1))
+                done
+            fi
+            # Listening hosting ports summary row
+            local _lports=""
+            if command -v ss >/dev/null 2>&1; then
+                _lports=$(ss -tln 2>/dev/null | awk 'NR>1{sub(/.*:/,"",$4); print $4}' | grep -E '^(21|25|53|80|110|143|443|465|587|993|995|3306|9000)$' | sort -nu | tr '\n' ',' | sed 's/,$//')
+            elif command -v netstat >/dev/null 2>&1; then
+                _lports=$(netstat -tln 2>/dev/null | awk 'NR>2{sub(/.*:/,"",$4); print $4}' | grep -E '^(21|25|53|80|110|143|443|465|587|993|995|3306|9000)$' | sort -nu | tr '\n' ',' | sed 's/,$//')
+            fi
+            _LM_IDS[$_LM_TOTAL]="ports_summary"
+            _LM_NAMES[$_LM_TOTAL]="[PORTS] 호스팅 리스닝 포트"
+            _LM_STATE[$_LM_TOTAL]="info"
+            _LM_COL2[$_LM_TOTAL]="LISTEN"
+            _LM_COL3[$_LM_TOTAL]="${_lports:-(감지된 호스팅 포트 없음)}"
+            _LM_META[$_LM_TOTAL]="ports|${_lports}|summary|"
+            _LM_TOTAL=$((_LM_TOTAL + 1))
+            ;;
+
+        2) # Web & PHP-FPM Configs & Vhosts
+            local _wlist="/etc/httpd/conf/httpd.conf /etc/apache2/apache2.conf /etc/nginx/nginx.conf /etc/php.ini"
+            for _f in $_wlist /etc/httpd/conf.d/*.conf /etc/httpd/conf.d/vhost*/*.conf /etc/apache2/sites-enabled/* /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/* /etc/php-fpm.conf /etc/php-fpm.d/*.conf /etc/opt/remi/php*/php-fpm.d/*.conf /etc/php/*/fpm/pool.d/*.conf; do
+                [ -f "$_f" ] || continue
+                _sz=$(wc -c <"$_f" 2>/dev/null | tr -d ' ')
+                _mt=$(date -r "$_f" "+%m-%d %H:%M" 2>/dev/null || echo "-")
+                _role="WEB/CONF"
+                case "$_f" in
+                    *fpm*|*php.ini) _role="PHP/FPM" ;;
+                    *nginx*)        _role="NGINX" ;;
+                    *ssl*|*443*)    _role="WEB/SSL" ;;
+                esac
+                _LM_IDS[$_LM_TOTAL]="$_f"
+                _LM_NAMES[$_LM_TOTAL]="$_f"
+                _LM_STATE[$_LM_TOTAL]="cfg"
+                _LM_COL2[$_LM_TOTAL]="${_role} (${_sz}B)"
+                _LM_COL3[$_LM_TOTAL]="수정:${_mt}"
+                _LM_META[$_LM_TOTAL]="file|${_f}|${_role}|"
+                _LM_TOTAL=$((_LM_TOTAL + 1))
+                [ "$_LM_TOTAL" -ge 80 ] && break
+            done
+            ;;
+
+        3) # Mail (Postfix/Sendmail/Dovecot/Roundcube) & DNS (BIND)
+            # Mail queue live row
+            _mq="-"
+            if command -v postqueue >/dev/null 2>&1; then
+                _mq=$(postqueue -p 2>/dev/null | tail -n1)
+            elif command -v mailq >/dev/null 2>&1; then
+                _mq=$(mailq 2>/dev/null | tail -n1)
+            fi
+            _LM_IDS[$_LM_TOTAL]="mailq_live"
+            _LM_NAMES[$_LM_TOTAL]="[MAILQ] 메일 큐 실시간 상태"
+            _LM_STATE[$_LM_TOTAL]="info"
+            _LM_COL2[$_LM_TOTAL]="Queue"
+            _LM_COL3[$_LM_TOTAL]="${_mq:-(mailq 미설치)}"
+            _LM_META[$_LM_TOTAL]="mailq|${_mq}|mail|"
+            _LM_TOTAL=$((_LM_TOTAL + 1))
+
+            for _f in /etc/postfix/main.cf /etc/postfix/master.cf /etc/dovecot/dovecot.conf /etc/dovecot/conf.d/10-mail.conf /etc/dovecot/conf.d/10-auth.conf /etc/dovecot/conf.d/10-ssl.conf /etc/mail/sendmail.mc /etc/mail/sendmail.cf /etc/mail/local-host-names /etc/mail/access /etc/roundcube/config.inc.php /etc/roundcubemail/config.inc.php /etc/named.conf /etc/bind/named.conf /etc/bind/named.conf.local /etc/bind/named.conf.options /var/named/*.zone /etc/named/*.zone; do
+                [ -f "$_f" ] || continue
+                _sz=$(wc -c <"$_f" 2>/dev/null | tr -d ' ')
+                _mt=$(date -r "$_f" "+%m-%d %H:%M" 2>/dev/null || echo "-")
+                _role="MAIL/CONF"
+                case "$_f" in
+                    *named*|*bind*|*.zone) _role="DNS/BIND" ;;
+                    *dovecot*)             _role="DOVECOT" ;;
+                    *roundcube*)           _role="WEBMAIL" ;;
+                    *sendmail*)            _role="SENDMAIL" ;;
+                    *postfix*)             _role="POSTFIX" ;;
+                esac
+                _LM_IDS[$_LM_TOTAL]="$_f"
+                _LM_NAMES[$_LM_TOTAL]="$_f"
+                _LM_STATE[$_LM_TOTAL]="cfg"
+                _LM_COL2[$_LM_TOTAL]="${_role} (${_sz}B)"
+                _LM_COL3[$_LM_TOTAL]="수정:${_mt}"
+                _LM_META[$_LM_TOTAL]="file|${_f}|${_role}|"
+                _LM_TOTAL=$((_LM_TOTAL + 1))
+                [ "$_LM_TOTAL" -ge 80 ] && break
+            done
+            ;;
+
+        4) # DB (MariaDB/MySQL) & SSL Certs & FTP
+            # DB live summary row
+            local _db_st="미설치"
+            if command -v mysqladmin >/dev/null 2>&1; then
+                _db_st=$(mysqladmin status 2>/dev/null || echo "인증 필요 또는 중지됨")
+            fi
+            _LM_IDS[$_LM_TOTAL]="db_live"
+            _LM_NAMES[$_LM_TOTAL]="[DB] MariaDB / MySQL 상태"
+            [ "$_LM_DB_ST" = "ON" ] && _LM_STATE[$_LM_TOTAL]="up" || _LM_STATE[$_LM_TOTAL]="warn"
+            _LM_COL2[$_LM_TOTAL]="${_LM_DB_SVC} (${_LM_DB_ST})"
+            _LM_COL3[$_LM_TOTAL]="$_db_st"
+            _LM_META[$_LM_TOTAL]="db|${_LM_DB_SVC}|${_LM_DB_ST}|"
+            _LM_TOTAL=$((_LM_TOTAL + 1))
+
+            # SSL certificates expiry scan
+            if command -v openssl >/dev/null 2>&1; then
+                local _now _exp
+                _now=$(date +%s 2>/dev/null || echo 0)
+                for _f in /etc/letsencrypt/live/*/fullchain.pem /root/.acme.sh/*_ecc/fullchain.cer /root/.acme.sh/*/fullchain.cer /etc/httpd/ssl/*.crt /etc/nginx/ssl/*.crt /etc/ssl/byus/*.crt; do
+                    [ -f "$_f" ] || continue
+                    _dom=$(basename "$(dirname "$_f")")
+                    [ "$_dom" = "ssl" ] || [ "$_dom" = "byus" ] && _dom=$(basename "$_f")
+                    _end=$(openssl x509 -enddate -noout -in "$_f" 2>/dev/null | cut -d= -f2)
+                    _days="-"
+                    if [ -n "$_end" ] && [ "$_now" -gt 0 ]; then
+                        _exp=$(date -d "$_end" +%s 2>/dev/null || echo 0)
+                        if [ "$_exp" -gt 0 ]; then
+                            _days=$(( (_exp - _now) / 86400 ))
+                        fi
+                    fi
+                    if [ "$_days" != "-" ] && [ "$_days" -le 14 ] 2>/dev/null; then
+                        _LM_STATE[$_LM_TOTAL]="down"
+                    elif [ "$_days" != "-" ] && [ "$_days" -le 30 ] 2>/dev/null; then
+                        _LM_STATE[$_LM_TOTAL]="warn"
+                    else
+                        _LM_STATE[$_LM_TOTAL]="up"
+                    fi
+                    _LM_IDS[$_LM_TOTAL]="$_f"
+                    _LM_NAMES[$_LM_TOTAL]="[SSL] ${_dom}"
+                    _LM_COL2[$_LM_TOTAL]="D-${_days}일"
+                    _LM_COL3[$_LM_TOTAL]="만료:${_end:--}  (${_f})"
+                    _LM_META[$_LM_TOTAL]="ssl|${_f}|${_dom}|${_days}"
+                    _LM_TOTAL=$((_LM_TOTAL + 1))
+                    [ "$_LM_TOTAL" -ge 50 ] && break
+                done
+            fi
+
+            # DB & FTP config files
+            for _f in /etc/my.cnf /etc/my.cnf.d/mariadb-server.cnf /etc/mysql/mariadb.conf.d/50-server.cnf /etc/mysql/my.cnf /etc/vsftpd/vsftpd.conf /etc/vsftpd.conf /etc/proftpd.conf /etc/proftpd/proftpd.conf; do
+                [ -f "$_f" ] || continue
+                _sz=$(wc -c <"$_f" 2>/dev/null | tr -d ' ')
+                _mt=$(date -r "$_f" "+%m-%d %H:%M" 2>/dev/null || echo "-")
+                _role="DB/CONF"
+                case "$_f" in *ftp*) _role="FTP/CONF" ;; esac
+                _LM_IDS[$_LM_TOTAL]="$_f"
+                _LM_NAMES[$_LM_TOTAL]="$_f"
+                _LM_STATE[$_LM_TOTAL]="cfg"
+                _LM_COL2[$_LM_TOTAL]="${_role} (${_sz}B)"
+                _LM_COL3[$_LM_TOTAL]="수정:${_mt}"
+                _LM_META[$_LM_TOTAL]="file|${_f}|${_role}|"
+                _LM_TOTAL=$((_LM_TOTAL + 1))
+            done
+            ;;
+
+        5) # SetupFlows: Step-by-Step Hosting Server Build Flows
+            while IFS='|' read -r _f1 _f2 _f3 _f4; do
+                [ -z "$_f1" ] && continue
+                _LM_IDS[$_LM_TOTAL]="$_f1"
+                _LM_NAMES[$_LM_TOTAL]="[${_f1}] ${_f2}"
+                _LM_STATE[$_LM_TOTAL]="tool"
+                _LM_COL2[$_LM_TOTAL]="$_f3"
+                _LM_COL3[$_LM_TOTAL]="$_f4"
+                _LM_META[$_LM_TOTAL]="tool|${_f1}|${_f3}|"
+                _LM_TOTAL=$((_LM_TOTAL + 1))
+            done << 'EOF'
+flow_alma_pve|AlmaLinux 9 Proxmox 서버 구축 가이드|[단계가이드]|Alma9 VM생성→초기화→LAMP→메일→보안→이식 6단계 총괄
+alma_pve_host|Alma9 1단계: Proxmox 클라우드 VM 생성|[Alma9구축]|Proxmox 호스트에서 AlmaLinux 9 클라우드 VM 생성
+alma_pve_init|Alma9 2단계: VM 초기 세팅|[Alma9구축]|호스트명·네트워크·레포·기본도구 초기 세팅
+alma_pve_lamp|Alma9 3단계: Apache + 다중PHP + MariaDB|[Alma9구축]|Apache + Remi 다중 PHP-FPM + MariaDB 일괄 구축
+alma_pve_mail|Alma9 4단계: 메일/웹메일/FTP 구축|[Alma9구축]|Postfix + Dovecot + Roundcube + vsftpd 구축
+alma_pve_sec|Alma9 5단계: 보안/SSL/스케줄러|[Alma9구축]|방화벽·SSL·Fail2ban·일일 백업/장부 크론 설정
+alma_pve_sync|Alma9 6단계: 운영도구 이식·헬스체크|[Alma9구축]|BYUS 운영 스크립트 이식 및 최종 서비스 점검
+flow_lamp_deb|LAMP 설치/설정 가이드 (Debian/Ubuntu)|[단계가이드]|Debian/Ubuntu LAMP 전체 구축 순서 가이드
+flow_lamp_adv|LAMP 심화 설정 & 진단 흐름|[단계가이드]|Apache/PHP-FPM/MariaDB/SSL/퍼미션 심화 진단
+php74_an2|CentOS 6 (AnNyung2) mod_php+PHP7.4 FPM|[레거시구축]|구형 CentOS 6 에 PHP 7.4 FPM 병행 구축 가이드
+lampu|Debian/Ubuntu LAMP 원스톱 세팅|[OS원스톱]|Debian / Ubuntu LAMP 패키지 일괄 설치
+lampc|Rocky / AlmaLinux (8/9) LAMP 세팅|[OS원스톱]|Rocky / Alma 8·9 LAMP 스택 일괄 설치
+lampcc|CentOS 7 LAMP 세팅|[OS원스톱]|CentOS 7 LAMP 스택 설치 및 설정
+lampan3|AnNyung 3 LAMP 세팅|[OS원스톱]|AnNyung 3 기반 LAMP 호스팅 스택 구성
+lampa|LAMP Auto Install SH (GIT)|[OS원스톱]|자동 설치 스크립트(Git) 기반 LAMP 구축
+aap|Web Hosting Control Panel - aaPanel|[패널설치]|웹 호스팅 제어판 aaPanel 설치 및 관리
+a1|Debian LAMP Flow - Apache|[Debian스택]|Apache2 설치·모듈·기본 가상호스트 구성
+a2|Debian LAMP Flow - MySQL / mod_php|[Debian스택]|MariaDB/MySQL 및 mod_php 설치·초기 보안
+a3|Debian LAMP Flow - PHP-FPM|[Debian스택]|PHP-FPM 연동 및 Apache proxy_fcgi 설정
+a4|Debian LAMP Flow - PHP-FPM Per User|[Debian스택]|사용자별 격리 PHP-FPM 풀 구성
+b1|Debian Flow - BIND (varNameDom)|[DNS구축]|BIND 네임서버 설치 및 정방향 존 구성
+b2|Debian Flow - BIND Reverse|[DNS구축]|BIND 역방향(PTR) DNS 존 설정
+b3|Debian Flow - BIND (varDom)|[DNS구축]|추가 호스팅 도메인 BIND 존 등록
+m1|Debian Flow - Postfix SMTP|[메일구축]|Postfix SMTP 메일서버 설치 및 SASL/TLS 설정
+m2|Debian Flow - Dovecot IMAP/POP3|[메일구축]|Dovecot IMAP/POP3 수신서버 구성
+m3|Debian Flow - Roundcube Webmail|[메일구축]|Roundcube 웹메일 설치 및 DB 연동
+m4|Debian Flow - /webmail Alias|[메일구축]|Apache /webmail 전역 별칭(Alias) 설정
+sq|Webmail - SquirrelMail|[메일구축]|경량 웹메일 SquirrelMail 설치 및 설정
+cert|Debian Flow - Certbot SSL|[SSL/FTP]|Let's Encrypt Certbot 무료 SSL 발급
+f1|Debian Flow - vsftpd & UFW|[SSL/FTP]|vsftpd FTP 서버 및 UFW 방화벽 포트 개방
+db|Debian Flow - phpMyAdmin|[DB/CMS]|phpMyAdmin 웹 DB 관리도구 설치
+word|Debian Flow - WordPress|[DB/CMS]|WordPress CMS 설치 및 가상호스트 연동
+web|Debian Flow - Web Hosting Account|[호스팅계정]|신규 웹호스팅 계정·홈·가상호스트 생성
+web1|Debian Flow - Web Hosting Account 2|[호스팅계정]|확장 웹호스팅 계정·PHP-FPM·DB 생성
+EOF
+            ;;
+
+        6) # AllMenus: Complete Hosting / LAMP / Mail / SSL / DB / Diag Tools
+            while IFS='|' read -r _f1 _f2 _f3 _f4; do
+                [ -z "$_f1" ] && continue
+                _LM_IDS[$_LM_TOTAL]="$_f1"
+                _LM_NAMES[$_LM_TOTAL]="[${_f1}] ${_f2}"
+                _LM_STATE[$_LM_TOTAL]="tool"
+                _LM_COL2[$_LM_TOTAL]="$_f3"
+                _LM_COL3[$_LM_TOTAL]="$_f4"
+                _LM_META[$_LM_TOTAL]="tool|${_f1}|${_f3}|"
+                _LM_TOTAL=$((_LM_TOTAL + 1))
+            done << 'EOF'
+fn:stack_pstree|호스팅 스택 프로세스 트리 (pstree)|[즉시진단]|apache/php/mariadb/dovecot/postfix/named/ftp 프로세스 트리
+fn:web_ping|로컬 웹서버 80/443 응답 헤더 점검|[즉시진단]|curl -I 로 로컬 HTTP/HTTPS 응답 및 서버 헤더 확인
+fn:mail_queue|메일 큐 전체 조회 (mailq/postqueue)|[즉시진단]|대기/지연 중인 메일 큐 상세 확인
+fn:ssl_expiry|설치된 SSL 인증서 만료일 일괄 점검|[즉시진단]|Let's Encrypt / acme.sh / httpd SSL 만료일 확인
+fn:db_status|MariaDB/MySQL 상태 및 프로세스리스트|[즉시진단]|mysqladmin status & processlist 즉시 조회
+fn:all_logs|웹·메일·DB 최근 에러 로그 통합 tail|[즉시진단]|httpd/apache2/maillog/mariadb 최근 에러 40줄 확인
+lamp|기존 >Lamp (apache,php,mysql) 전체 메뉴|[서브메뉴]|기존 [lamp] 계층형 메뉴로 진입 (종료 시 lms 복귀)
+ssl|SSL 인증서 통합 센터 (방식별 가이드)|[SSL센터]|BYUS 원스톱·와일드카드·유료zip·역방향프록시·Certbot·acme.sh
+ssl_byus|SSL 방식1: BYUS 원스톱 발급|[SSL센터]|/script/byus-ssl-host-add 원스톱 SSL 발급
+ssl_byus_wc|SSL BYUS 와일드카드 (*.byus.net)|[SSL센터]|*.byus.net 와일드카드 인증서 적용
+ssl_proxy|SSL 방식3: BYUS 역방향 프록시 SSL|[SSL센터]|blue Nginx + acme.sh 역방향 프록시 SSL
+ssl_alma|SSL 일반 도메인: Certbot|[SSL센터]|Let's Encrypt Certbot 인증서 발급/갱신
+ssl_acme|SSL 일반 도메인: acme.sh|[SSL센터]|acme.sh 설치·발급·웹서버 자동 적용
+ssl_diag|SSL 진단 · 트러블슈팅 · 보안점검|[SSL센터]|인증서 체인·포트·만료일·HTTPS 진단
+ssl_off|SSL 설정 해제 · 인증서 제거|[SSL센터]|SSL 가상호스트 제거 및 과금태그 원복
+mailc|메일 클라이언트와 로컬 SMTP 관리|[메일관리]|로컬 SMTP 테스트·메일발송·큐 점검 [mailc]
+mysql|MySQL / MariaDB 쿼리 & 관리|[DB관리]|DB 접속·백업·복구·권한·쿼리 실행 [mysql]
+apache|Apache 관련 통합 관리|[심화진단]|Apache 설정검증·모듈·가상호스트·상태 [apache]
+siteconf|사이트 conf 설정 / 탐색|[심화진단]|가상호스트 설정 파일 탐색 및 편집 [siteconf]
+phpfpm|PHP-FPM 소켓 및 설정 점검|[심화진단]|PHP-FPM 풀·소켓·프로세스 점검 [phpfpm]
+sql_user|MariaDB 유저 및 권한 확인|[심화진단]|DB 계정 목록 및 GRANT 권한 조회 [sql_user]
+phpmyadmin|phpMyAdmin 접속 및 설정 테스트|[심화진단]|phpMyAdmin 경로·설정·접속 점검 [phpmyadmin]
+all_stat|Apache/PHP/MariaDB 서비스 상태 통합|[심화진단]|LAMP 핵심 데몬 3종 상태 한 번에 보기 [all_stat]
+log_all|Apache/PHP/MariaDB 통합 로그 보기|[심화진단]|웹·PHP·DB 로그 통합 실시간 확인 [log_all]
+sec_check|SSL 인증서 / Fail2ban 상태 점검|[심화진단]|인증서 및 Fail2ban 차단 현황 점검 [sec_check]
+perm_webroot|웹루트 퍼미션 점검|[심화진단]|호스팅 웹루트 소유권/권한 일괄 진단 [perm_webroot]
+grep_siteconf|siteconf 내 php-fpm 소켓 grep|[심화진단]|가상호스트별 PHP-FPM 소켓 매핑 검색 [grep_siteconf]
+test_phpinfo|phpinfo 테스트 페이지 생성/확인|[심화진단]|PHP 버전/모듈 확인용 phpinfo 페이지 관리 [test_phpinfo]
+cband|Apache Modules - mod_cband|[트래픽제한]|mod_cband 트래픽 제한 모듈 설치/설정 [cband]
+cbandu|Apache Modules - mod_cband 유저|[트래픽제한]|계정별 CBandLimit 트래픽 설정 [cbandu]
+ufw|UFW 방화벽 관리|[방화벽]|Ubuntu/Debian UFW 포트 개방·차단 관리 [ufw]
+firewalld|firewalld 방화벽 관리|[방화벽]|RHEL/Alma/Rocky firewalld 존·포트 관리 [firewalld]
+flow_linux_basic|Linux 기본 명령어 & 시스템 관리|[가이드]|리눅스 파일·권한·검색 기본 운영 가이드
+flow_linux_adv|서버 운영 & 개발 관련 도구|[가이드]|서버 운영·모니터링·개발 유틸리티 가이드
+EOF
+            ;;
+    esac
+}
+
+_lm_build_view() {
+    _LM_VIEW=()
+    _LM_VCNT=0
+    local _i=0 _q _hay
+    _q=$(printf '%s' "$_LM_SEARCH" | tr '[:upper:]' '[:lower:]')
+    while [ "$_i" -lt "$_LM_TOTAL" ]; do
+        if [ -z "$_q" ]; then
+            _LM_VIEW[$_LM_VCNT]="$_i"
+            _LM_VCNT=$((_LM_VCNT + 1))
+        else
+            _hay=$(printf '%s %s %s %s' "${_LM_NAMES[$_i]}" "${_LM_COL2[$_i]}" "${_LM_COL3[$_i]}" "${_LM_META[$_i]}" | tr '[:upper:]' '[:lower:]')
+            case "$_hay" in
+                *"$_q"*)
+                    _LM_VIEW[$_LM_VCNT]="$_i"
+                    _LM_VCNT=$((_LM_VCNT + 1))
+                    ;;
+            esac
+        fi
+        _i=$((_i + 1))
+    done
+    [ "$_LM_CUR" -ge "$_LM_VCNT" ] && _LM_CUR=$((_LM_VCNT > 0 ? _LM_VCNT - 1 : 0))
+    [ "$_LM_CUR" -lt 0 ] && _LM_CUR=0
+    [ "$_LM_TOP" -gt "$_LM_CUR" ] && _LM_TOP="$_LM_CUR"
+}
+
+_lm_render_row() {
+    local _vidx="$1" _is_cur="$2"
+    local _idx="${_LM_VIEW[$_vidx]}"
+    local _st="${_LM_STATE[$_idx]}"
+    local _nm="${_LM_NAMES[$_idx]}"
+    local _c2="${_LM_COL2[$_idx]}"
+    local _c3="${_LM_COL3[$_idx]}"
+    local _mark=" " _bg="" _rst='\033[0m' _ico _gap=" "
+
+    if [ "$_LM_ENC" = "euckr" ]; then
+        _gap="  "
+        case "$_st" in
+            up)   _ico="●"; _bg="$_TUI_OK" ;;
+            warn) _ico="◐"; _bg="$_TUI_WARN" ;;
+            down) _ico="○"; _bg="$_TUI_ERR" ;;
+            cfg)  _ico="◆"; _bg="$_TUI_INFO" ;;
+            tool) _ico="▸"; _bg="$_TUI_INFO" ;;
+            *)    _ico="◇"; _bg="$_TUI_DIM" ;;
+        esac
+    else
+        case "$_st" in
+            up)   _ico="🟢"; _bg="$_TUI_OK" ;;
+            warn) _ico="🟡"; _bg="$_TUI_WARN" ;;
+            down) _ico="🔴"; _bg="$_TUI_ERR" ;;
+            cfg)  _ico="📄"; _bg="$_TUI_INFO" ;;
+            tool) _ico="🔧"; _bg="$_TUI_INFO" ;;
+            *)    _ico="🔹"; _bg="$_TUI_DIM" ;;
+        esac
+    fi
+
+    if [ "$_is_cur" = "1" ]; then
+        _mark="▶"
+        if [ "$_st" = "up" ]; then
+            _bg="$_TUI_SEL_OK"
+        else
+            _bg="$_TUI_SEL_BG"
+        fi
+    fi
+
+    [ "${#_nm}" -gt 34 ] && _nm="${_nm:0:33}~"
+    [ "${#_c2}" -gt 18 ] && _c2="${_c2:0:17}~"
+    local _c3_max=$((_LM_COLS - 62))
+    [ "$_c3_max" -lt 16 ] && _c3_max=16
+    [ "${#_c3}" -gt "$_c3_max" ] && _c3="${_c3:0:$((_c3_max - 1))}~"
+
+    _lm_p "${_bg} %s %s${_gap}%-34s  %-18s  %s\033[K${_rst}" "$_mark" "$_ico" "$_nm" "$_c2" "$_c3"
+}
+
+_lm_render_full() {
+    local _TS_LINES="" _TS_COLS=""
+    _get_term_size
+    _LM_LINES="${_TS_LINES:-24}"
+    _LM_COLS="${_TS_COLS:-100}"
+    [ "$_LM_LINES" -lt 16 ] && _LM_LINES=16
+    [ "$_LM_COLS" -lt 70 ] && _LM_COLS=70
+    _LM_PAGE=$((_LM_LINES - 9))
+    [ "$_LM_PAGE" -lt 5 ] && _LM_PAGE=5
+
+    if [ "$_LM_CUR" -lt "$_LM_TOP" ]; then
+        _LM_TOP="$_LM_CUR"
+    elif [ "$_LM_CUR" -ge $((_LM_TOP + _LM_PAGE)) ]; then
+        _LM_TOP=$((_LM_CUR - _LM_PAGE + 1))
+    fi
+
+    printf '\033[H'
+    local _wc="$_TUI_HDR_DIM" _dc="$_TUI_HDR_DIM" _mc="$_TUI_HDR_DIM" _nc="$_TUI_HDR_DIM"
+    [ "$_LM_WEB_ST" = "ON" ] && _wc="$_TUI_HDR_OK"
+    [ "$_LM_DB_ST" = "ON" ] && _dc="$_TUI_HDR_OK"
+    [ "$_LM_MAIL_ST" = "ON" ] && _mc="$_TUI_HDR_OK"
+    [ "$_LM_DNS_ST" = "ON" ] && _nc="$_TUI_HDR_OK"
+    _lm_p "${_TUI_HDR_ACC} ◈ LAMP & Hosting Stack Studio [lms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}Web:${_wc}%s${_TUI_HDR_DIM}  DB:${_dc}%s${_TUI_HDR_DIM}  PHP:${_TUI_HDR_WARN}%s${_TUI_HDR_DIM}  Mail:${_mc}%s${_TUI_HDR_DIM}  DNS:${_nc}%s\033[K${_TUI_RST}\n" \
+        "$_LM_HOST" "$_LM_WEB_SVC" "$_LM_DB_SVC" "$_LM_PHP_VER" "$_LM_MAIL_SVC" "$_LM_DNS_SVC"
+
+    local _t _tlbl _tbar=""
+    for _t in 1 2 3 4 5 6; do
+        case "$_t" in
+            1) _tlbl="1:StackStatus" ;;
+            2) _tlbl="2:Web&PHP" ;;
+            3) _tlbl="3:Mail&DNS" ;;
+            4) _tlbl="4:DB&SSL&FTP" ;;
+            5) _tlbl="5:SetupFlows" ;;
+            6) _tlbl="6:AllMenus" ;;
+        esac
+        if [ "$_t" = "$_LM_TAB" ]; then
+            _tbar="${_tbar}${_TUI_TAB_ON} [${_tlbl}] ${_TUI_RST} "
+        else
+            _tbar="${_tbar}${_TUI_TAB_OFF} ${_tlbl} ${_TUI_RST} "
+        fi
+    done
+    _lm_p "${_tbar}\033[K\n"
+
+    if [ "${_LM_LOADING:-0}" = "1" ]; then
+        _lm_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}(호스팅 스택 상태 불러오는 중...)${_TUI_RST} ${_TUI_DIV}──────────────────────────────────────${_TUI_RST}\033[K\n"
+    elif [ -n "$_LM_SEARCH" ]; then
+        _lm_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}──────────────────────────────────────────${_TUI_RST}\033[K\n" "$_LM_SEARCH" "$_LM_VCNT"
+    else
+        _lm_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_DIM}(%d건)${_TUI_RST} ${_TUI_DIV}────────────────────────────────────────────────────────${_TUI_RST}\033[K\n" "$_LM_VCNT"
+    fi
+
+    case "$_LM_TAB" in
+        1) _lm_p "${_TUI_COL_HDR}      %-34s  %-18s  %s${_TUI_RST}\033[K\n" "SERVICE [ROLE]" "STATE" "PORTS / PID" ;;
+        2) _lm_p "${_TUI_COL_HDR}      %-34s  %-18s  %s${_TUI_RST}\033[K\n" "WEB / PHP-FPM CONFIG FILE" "CATEGORY / SIZE" "MODIFIED" ;;
+        3) _lm_p "${_TUI_COL_HDR}      %-34s  %-18s  %s${_TUI_RST}\033[K\n" "MAIL / BIND CONFIG & QUEUE" "CATEGORY / SIZE" "INFO / MODIFIED" ;;
+        4) _lm_p "${_TUI_COL_HDR}      %-34s  %-18s  %s${_TUI_RST}\033[K\n" "DB / SSL CERT / FTP CONFIG" "STATUS / D-DAY" "DETAIL / PATH" ;;
+        5) _lm_p "${_TUI_COL_HDR}      %-34s  %-18s  %s${_TUI_RST}\033[K\n" "[KEY] HOSTING SETUP FLOW" "CATEGORY" "DESCRIPTION" ;;
+        6) _lm_p "${_TUI_COL_HDR}      %-34s  %-18s  %s${_TUI_RST}\033[K\n" "[KEY] LAMP / MAIL / SSL / TOOL" "CATEGORY" "DESCRIPTION" ;;
+    esac
+
+    local _r=0 _v
+    while [ "$_r" -lt "$_LM_PAGE" ]; do
+        _v=$((_LM_TOP + _r))
+        if [ "$_v" -lt "$_LM_VCNT" ]; then
+            if [ "$_v" -eq "$_LM_CUR" ]; then
+                _lm_render_row "$_v" 1
+            else
+                _lm_render_row "$_v" 0
+            fi
+            printf '\n'
+        else
+            if [ "$_r" -eq 0 ] && [ "${_LM_LOADING:-0}" = "1" ]; then
+                _lm_p '   \033[1;33m⏳ LAMP/메일/DNS/SSL 상태를 수집하는 중입니다... 잠시만 기다려 주세요.\033[0m\033[K\n'
+            elif [ "$_r" -eq 0 ] && [ "$_LM_VCNT" -eq 0 ]; then
+                _lm_p '   \033[0;33m(표시할 항목이 없습니다. 5:SetupFlows 로 구축하거나 r 로 새로고침)\033[0m\033[K\n'
+            else
+                printf '\033[K\n'
+            fi
+        fi
+        _r=$((_r + 1))
+    done
+
+    _lm_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
+    case "$_LM_TAB" in
+        1) _lm_p "${_TUI_KEY}[Enter]${_TUI_RST}서비스액션 ${_TUI_OK}[s]${_TUI_RST}시작/재시작 ${_TUI_ERR}[x]${_TUI_RST}중지 ${_TUI_KEY}[t]${_TUI_RST}문법검증 ${_TUI_KEY}[l]${_TUI_RST}로그 ${_TUI_KEY}[p]${_TUI_RST}스택pstree\033[K\n" ;;
+        2) _lm_p "${_TUI_KEY}[Enter/e]${_TUI_RST}vi2편집 ${_TUI_KEY}[t]${_TUI_RST}문법검증(apache/nginx) ${_TUI_OK}[R]${_TUI_RST}Graceful리로드 ${_TUI_KEY}[p]${_TUI_RST}80/443응답 ${_TUI_KEY}[i]${_TUI_RST}미리보기\033[K\n" ;;
+        3) _lm_p "${_TUI_KEY}[Enter/e]${_TUI_RST}vi2편집 ${_TUI_KEY}[v]${_TUI_RST}메일큐상세 ${_TUI_WARN}[F]${_TUI_RST}큐플러시 ${_TUI_KEY}[t]${_TUI_RST}문법검증(mail/bind) ${_TUI_KEY}[l]${_TUI_RST}메일로그 ${_TUI_KEY}[m]${_TUI_RST}[mailc]\033[K\n" ;;
+        4) _lm_p "${_TUI_KEY}[Enter/e]${_TUI_RST}편집/인증서상세 ${_TUI_KEY}[d]${_TUI_RST}DB상태/프로세스 ${_TUI_KEY}[c]${_TUI_RST}SSL통합센터[ssl] ${_TUI_KEY}[i]${_TUI_RST}상세\033[K\n" ;;
+        5) _lm_p "${_TUI_KEY}[Enter]${_TUI_RST}선택한 구축 가이드/설치 메뉴 실행 (종료 후 lms 자동 복귀)  ${_TUI_KEY}[/]${_TUI_RST}키워드검색\033[K\n" ;;
+        6) _lm_p "${_TUI_KEY}[Enter]${_TUI_RST}선택한 LAMP·메일·SSL·진단 도구 실행 (종료 후 lms 자동 복귀)  ${_TUI_KEY}[/]${_TUI_RST}키워드검색\033[K\n" ;;
+    esac
+    _lm_p "${_TUI_DIM}[↑↓]이동 [←→/Tab/1-6]탭전환 [/]검색 [r]새로고침 [?]도움말 [q]종료${_TUI_RST}\033[K\n"
+    _lm_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_LM_MSG:-}"
+    _LM_DIRTY=0
+    _LM_PREV_CUR="$_LM_CUR"
+    _LM_PREV_TOP="$_LM_TOP"
+}
+
+_lm_render_delta() {
+    if [ "$_LM_DIRTY" = "1" ] || [ "$_LM_TOP" -ne "$_LM_PREV_TOP" ] || [ "$_LM_CUR" -lt "$_LM_TOP" ] || [ "$_LM_CUR" -ge $((_LM_TOP + _LM_PAGE)) ]; then
+        _lm_render_full
+        return
+    fi
+    if [ "$_LM_PREV_CUR" -ne "$_LM_CUR" ]; then
+        local _r1=$((5 + _LM_PREV_CUR - _LM_TOP))
+        local _r2=$((5 + _LM_CUR - _LM_TOP))
+        printf '\033[%d;1H' "$_r1"
+        _lm_render_row "$_LM_PREV_CUR" 0
+        printf '\033[%d;1H' "$_r2"
+        _lm_render_row "$_LM_CUR" 1
+        _LM_PREV_CUR="$_LM_CUR"
+    fi
+}
+
+_lm_load_tab_async() {
+    local _tmp _done _i _had_m _f1 _f2 _f3 _f4 _f5 _f6 _f7
+    while true; do
+        _LM_IDS=(); _LM_NAMES=(); _LM_STATE=(); _LM_COL2=(); _LM_COL3=(); _LM_META=()
+        _LM_TOTAL=0; _LM_VIEW=(); _LM_VCNT=0
+        if [ "$_LM_TAB" = "5" ] || [ "$_LM_TAB" = "6" ]; then
+            _LM_LOADING=0
+            _lm_load_tab
+            _lm_build_view
+            _LM_MSG=""
+            _LM_DIRTY=1
+            return 0
+        fi
+        _LM_LOADING=1
+        _LM_MSG="⏳ 호스팅 스택 데이터 수집 중... ([←→/Tab/1-6] 다른 탭으로 즉시 이동)"
+        _LM_DIRTY=1
+        _lm_render_full
+
+        _tmp=$(mktemp /tmp/lms_tab.XXXXXX 2>/dev/null || echo "/tmp/lms_tab.$$")
+        _done="${_tmp}.done"
+        _LM_BG_TMP="$_tmp"
+        rm -f "$_tmp" "${_tmp}.tmp" "$_done" 2>/dev/null
+
+        _had_m=0
+        case "$-" in *m*) _had_m=1; set +m ;; esac
+        (
+            _lm_load_tab
+            _i=0
+            : > "${_tmp}.tmp"
+            while [ "$_i" -lt "$_LM_TOTAL" ]; do
+                printf '%s\037%s\037%s\037%s\037%s\037%s\037.\n' \
+                    "${_LM_IDS[$_i]}" "${_LM_NAMES[$_i]}" "${_LM_STATE[$_i]}" \
+                    "${_LM_COL2[$_i]}" "${_LM_COL3[$_i]}" "${_LM_META[$_i]}" >> "${_tmp}.tmp"
+                _i=$((_i + 1))
+            done
+            mv -f "${_tmp}.tmp" "$_tmp" 2>/dev/null
+            : > "$_done"
+        ) </dev/null >/dev/null 2>&1 &
+        _LM_BG_PID=$!
+        [ "$_had_m" = "1" ] && set -m
+
+        _tui_poll_tab_load "$_done" "$_LM_TAB" "$_LM_ENC" "_lm_p" 6
+        case "$_TUI_POLL_ACT" in
+            tab)
+                _tui_bg_cleanup "$_LM_BG_PID" "$_LM_BG_TMP"
+                _LM_BG_PID=""; _LM_BG_TMP=""
+                _LM_TAB="$_TUI_POLL_VAL"; _LM_CUR=0; _LM_TOP=0; _LM_SEARCH=""
+                continue
+                ;;
+            reload)
+                _tui_bg_cleanup "$_LM_BG_PID" "$_LM_BG_TMP"
+                _LM_BG_PID=""; _LM_BG_TMP=""
+                continue
+                ;;
+            quit)
+                _tui_bg_cleanup "$_LM_BG_PID" "$_LM_BG_TMP"
+                _LM_BG_PID=""; _LM_BG_TMP=""
+                _LM_LOADING=0; _LM_REQ_QUIT=1
+                return 0
+                ;;
+        esac
+
+        _had_m=0
+        case "$-" in *m*) _had_m=1; set +m ;; esac
+        wait "$_LM_BG_PID" 2>/dev/null
+        [ "$_had_m" = "1" ] && set -m
+
+        _LM_TOTAL=0
+        if [ -f "$_tmp" ]; then
+            while IFS=$'\x1f' read -r _f1 _f2 _f3 _f4 _f5 _f6 _f7; do
+                _LM_IDS[$_LM_TOTAL]="$_f1"
+                _LM_NAMES[$_LM_TOTAL]="$_f2"
+                _LM_STATE[$_LM_TOTAL]="$_f3"
+                _LM_COL2[$_LM_TOTAL]="$_f4"
+                _LM_COL3[$_LM_TOTAL]="$_f5"
+                _LM_META[$_LM_TOTAL]="$_f6"
+                _LM_TOTAL=$((_LM_TOTAL + 1))
+            done < "$_tmp"
+        fi
+        rm -f "$_tmp" "${_tmp}.tmp" "$_done" 2>/dev/null
+        _LM_BG_PID=""; _LM_BG_TMP=""
+        _LM_LOADING=0
+        _lm_build_view
+        _LM_MSG=""
+        _LM_DIRTY=1
+        return 0
+    done
+}
+
+_lm_syntax_check() {
+    local _svc="$1"
+    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+    _lm_p '\033[1;36m◈ 설정 문법 검증: %s\033[0m\n\n' "${_svc:-ALL}"
+    case "$_svc" in
+        httpd|apache2)
+            command -v apachectl >/dev/null 2>&1 && apachectl -t || httpd -t 2>&1
+            ;;
+        nginx)
+            nginx -t 2>&1
+            ;;
+        php-fpm|php*-fpm)
+            command -v php-fpm >/dev/null 2>&1 && php-fpm -t 2>&1 || echo "php-fpm binary not in default PATH"
+            ;;
+        postfix)
+            postfix check 2>&1 && echo "✔ postfix check OK"
+            ;;
+        named|bind9)
+            command -v named-checkconf >/dev/null 2>&1 && named-checkconf 2>&1 && echo "✔ named-checkconf OK" || echo "named-checkconf 미설치"
+            ;;
+        *)
+            command -v apachectl >/dev/null 2>&1 && { echo "=== Apache ==="; apachectl -t 2>&1; }
+            command -v nginx >/dev/null 2>&1 && { echo "=== Nginx ==="; nginx -t 2>&1; }
+            command -v postfix >/dev/null 2>&1 && { echo "=== Postfix ==="; postfix check 2>&1 && echo "OK"; }
+            command -v named-checkconf >/dev/null 2>&1 && { echo "=== BIND ==="; named-checkconf 2>&1 && echo "OK"; }
+            ;;
+    esac
+    _lm_pause
+}
+
+_lm_svc_action() {
+    local _act="$1" _idx="$2"
+    local _tp _svc _role _st _sel
+    IFS='|' read -r _tp _svc _role _st < <(printf '%s\n' "${_LM_META[$_idx]}")
+    if [ "$_tp" = "ports" ]; then
+        tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+        _lm_p '\033[1;36m◈ 호스팅 리스닝 포트 상세\033[0m\n\n'
+        (ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null) | grep -E ':(21|25|53|80|110|143|443|465|587|993|995|3306|9000)\b'
+        _lm_pause
+        return 0
+    fi
+    if [ "$_act" = "menu" ]; then
+        tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+        _lm_p '\033[1;36m◈ 서비스 액션 메뉴: %s [%s]\033[0m  (현재: %s)\n\n' "$_svc" "$_role" "$_st"
+        _lm_p '  1) 시작 / 재시작 (restart)\n'
+        _lm_p '  2) 설정 리로드 (reload)\n'
+        _lm_p '  3) 중지 (stop)\n'
+        _lm_p '  4) 설정 문법 검증 (configtest)\n'
+        _lm_p '  5) 서비스 상태 상세 (status)\n'
+        _lm_p '  6) 최근 로그 보기 (journalctl / log)\n'
+        _lm_p '  0) 취소\n\n'
+        read -p "선택 [0]: " _sel </dev/tty
+        case "$_sel" in
+            1) _act="restart" ;;
+            2) _act="reload" ;;
+            3) _act="stop" ;;
+            4) _lm_syntax_check "$_svc"; return 0 ;;
+            5) _act="status" ;;
+            6) _act="log" ;;
+            *) return 0 ;;
+        esac
+    fi
+
+    case "$_act" in
+        restart|reload|stop)
+            tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+            _lm_p '\033[1;36m◈ %s %s 실행 중...\033[0m\n\n' "$_svc" "$_act"
+            if _lm_svc_ctrl "$_svc" "$_act"; then
+                _LM_MSG="✔ ${_svc} ${_act} 완료"
+            else
+                _LM_MSG="✖ ${_svc} ${_act} 실패"
+            fi
+            _lm_load_summary; _lm_load_tab; _lm_build_view
+            _lm_pause
+            ;;
+        status)
+            tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+            _lm_svc_ctrl "$_svc" status 2>&1 | head -n 40
+            _lm_pause
+            ;;
+        log)
+            tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+            _lm_p '\033[1;36m◈ %s 최근 로그 (40줄)\033[0m\n\n' "$_svc"
+            if command -v journalctl >/dev/null 2>&1; then
+                journalctl -u "$_svc" -n 40 --no-pager 2>&1
+            else
+                case "$_svc" in
+                    httpd|apache2) tail -n 40 /var/log/httpd/error_log /var/log/apache2/error.log 2>/dev/null ;;
+                    postfix|sendmail|dovecot) tail -n 40 /var/log/maillog /var/log/mail.log 2>/dev/null ;;
+                    mariadb|mysqld|mysql) tail -n 40 /var/log/mariadb/mariadb.log /var/log/mysqld.log /var/log/mysql/error.log 2>/dev/null ;;
+                    *) tail -n 40 /var/log/messages /var/log/syslog 2>/dev/null ;;
+                esac
+            fi
+            _lm_pause
+            ;;
+    esac
+}
+
+_lm_run_tool() {
+    local _tkey="$1"
+    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+    case "$_tkey" in
+        fn:stack_pstree)
+            _lm_p '\033[1;36m◈ 호스팅 스택 프로세스 트리\033[0m\n\n'
+            pstree 2>/dev/null | grep -E "apache|nginx|php|maria|dovecot|ftp|postgres|master|named|httpd|imapd|mysql|proftpd|sendmail|postfix" || ps -ef | grep -E "apache|nginx|php|maria|dovecot|named|httpd|mysql|postfix|sendmail|vsftpd"
+            _lm_pause
+            _LM_MSG="✔ 호스팅 스택 프로세스 조회 완료"
+            ;;
+        fn:web_ping)
+            _lm_p '\033[1;36m◈ 로컬 웹서버 80/443 응답 점검\033[0m\n\n'
+            echo "=== HTTP :80 ==="
+            curl -sI --max-time 3 http://127.0.0.1/ 2>&1 | head -n 15
+            echo ""
+            echo "=== HTTPS :443 ==="
+            curl -skI --max-time 3 https://127.0.0.1/ 2>&1 | head -n 15
+            _lm_pause
+            _LM_MSG="✔ 로컬 웹서버 응답 점검 완료"
+            ;;
+        fn:mail_queue)
+            _lm_p '\033[1;36m◈ 메일 큐 상세 조회\033[0m\n\n'
+            (postqueue -p 2>/dev/null || mailq 2>/dev/null || echo "mailq/postqueue 미설치") | head -n 60
+            _lm_pause
+            _LM_MSG="✔ 메일 큐 조회 완료"
+            ;;
+        fn:ssl_expiry)
+            _lm_p '\033[1;36m◈ SSL 인증서 만료일 일괄 점검\033[0m\n\n'
+            local _cf _end
+            for _cf in /etc/letsencrypt/live/*/fullchain.pem /root/.acme.sh/*_ecc/fullchain.cer /root/.acme.sh/*/fullchain.cer /etc/httpd/ssl/*.crt /etc/nginx/ssl/*.crt; do
+                [ -f "$_cf" ] || continue
+                _end=$(openssl x509 -enddate -noout -in "$_cf" 2>/dev/null | cut -d= -f2)
+                printf '  %-52s  %s\n' "$_cf" "${_end:-ERR}"
+            done
+            _lm_pause
+            _LM_MSG="✔ SSL 만료일 점검 완료"
+            ;;
+        fn:db_status)
+            _lm_p '\033[1;36m◈ MariaDB / MySQL 상태 및 프로세스리스트\033[0m\n\n'
+            mysqladmin status 2>&1
+            echo ""
+            mysqladmin processlist 2>&1 | head -n 40
+            _lm_pause
+            _LM_MSG="✔ DB 상태 조회 완료"
+            ;;
+        fn:all_logs)
+            _lm_p '\033[1;36m◈ 웹·메일·DB 최근 에러 로그\033[0m\n\n'
+            echo "=== WEB ERROR ==="
+            tail -n 15 /var/log/httpd/error_log /var/log/apache2/error.log /var/log/nginx/error.log 2>/dev/null
+            echo ""
+            echo "=== MAIL LOG ==="
+            tail -n 15 /var/log/maillog /var/log/mail.log 2>/dev/null
+            _lm_pause
+            _LM_MSG="✔ 통합 로그 조회 완료"
+            ;;
+        *)
+            if declare -f process_commands >/dev/null 2>&1; then
+                process_commands "$_tkey"
+            else
+                _lm_p '\033[1;31mprocess_commands 함수를 찾을 수 없습니다.\033[0m\n'
+                _lm_pause
+            fi
+            _LM_MSG="✔ 서브메뉴 종료 후 복귀: [${_tkey}]"
+            ;;
+    esac
+}
+
+_lm_show_help() {
+    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+    _lm_p '\033[1;36m◈ LAMP & Hosting Stack Studio [lms] 단축키 도움말\033[0m\n\n'
+    _lm_p '  \033[1;33m[공통]\033[0m  ↑↓/j/k 이동 | ←→/Tab/1~6 탭전환 | / 검색 | ESC 검색해제 | r 새로고침 | q 종료\n\n'
+    _lm_p '  \033[1;33m[1:StackStatus]\033[0m  Apache/Nginx/PHP-FPM/MariaDB/Postfix/Dovecot/BIND/FTP 실시간 현황\n'
+    _lm_p '    Enter: 액션메뉴  s: 시작/재시작  x: 중지  t: 설정문법검증  l: 최근로그  p: 스택 pstree\n\n'
+    _lm_p '  \033[1;33m[2:Web&PHP]\033[0m      가상호스트 conf & PHP-FPM 풀 설정 파일 통합 관리\n'
+    _lm_p '    Enter/e: vi2편집  t: apache/nginx 문법검증  R: Graceful 리로드  p: 80/443 응답점검  i: 미리보기\n\n'
+    _lm_p '  \033[1;33m[3:Mail&DNS]\033[0m     Postfix/Sendmail/Dovecot/Roundcube & BIND DNS 설정·큐 진단\n'
+    _lm_p '    Enter/e: vi2편집  v: 메일큐 상세  F: 큐 플러시  t: 문법검증  l: 메일로그  m: [mailc] 메뉴\n\n'
+    _lm_p '  \033[1;33m[4:DB&SSL&FTP]\033[0m   MariaDB/MySQL 상태 · SSL 인증서 D-Day · FTP 설정\n'
+    _lm_p '    Enter/e: 설정편집/SSL상세  d: DB상태/프로세스  c: SSL통합센터[ssl]  i: 상세\n\n'
+    _lm_p '  \033[1;33m[5:SetupFlows]\033[0m   Alma9 Proxmox 6단계 · Debian/Rocky/CentOS/AnNyung LAMP·메일·DNS 구축\n'
+    _lm_p '  \033[1;33m[6:AllMenus]\033[0m     LAMP·Mail·SSL·DB·방화벽·심화진단 전체 메뉴/명령 검색 및 원클릭 실행\n'
+    _lm_pause
+}
+
+lms() {
+    _lm_detect_env || return 1
+
+    _LM_TAB=1
+    _LM_CUR=0
+    _LM_TOP=0
+    _LM_PREV_CUR=0
+    _LM_PREV_TOP=0
+    _LM_SEARCH=""
+    _LM_LOADING=0
+    _LM_REQ_QUIT=0
+    _LM_BG_PID=""
+    _LM_BG_TMP=""
+    _LM_DIRTY=1
+
+    local _old_trap _k _k2 _k3 _idx _tp _f1 _f2 _f3 _tkey
+    _old_trap=$(trap -p INT)
+    trap '_tui_bg_cleanup "$_LM_BG_PID" "$_LM_BG_TMP"; tput cnorm 2>/dev/null; stty sane 2>/dev/null; printf "\n"; return 0' INT
+
+    tput civis 2>/dev/null
+    printf '\033[2J\033[H'
+
+    _lm_load_summary
+    _lm_load_tab_async
+    if [ "$_LM_REQ_QUIT" = "1" ]; then
+        tput cnorm 2>/dev/null; stty sane 2>/dev/null
+        [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+        printf '\n'; return 0
+    fi
+    _LM_MSG="✔ lms 준비 완료 (1~6 탭전환, 5:구축가이드, 6:전체메뉴, / 검색, ? 도움말)"
+
+    while true; do
+        _lm_render_delta
+        stty -echo 2>/dev/null
+        IFS= read -rsn1 _k </dev/tty
+
+        if [ "$_k" = $'\x1b' ]; then
+            IFS= read -rsn1 -t 1 _k2 </dev/tty
+            if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                IFS= read -rsn1 -t 1 _k3 </dev/tty
+                case "$_k3" in
+                    A) [ "$_LM_CUR" -gt 0 ] && _LM_CUR=$((_LM_CUR - 1)) ;;
+                    B) [ "$_LM_CUR" -lt $((_LM_VCNT - 1)) ] && _LM_CUR=$((_LM_CUR + 1)) ;;
+                    C) _LM_TAB=$((_LM_TAB % 6 + 1)); _LM_CUR=0; _LM_TOP=0; _LM_SEARCH=""; _lm_load_tab_async; [ "$_LM_REQ_QUIT" = "1" ] && break ;;
+                    D) _LM_TAB=$(( (_LM_TAB + 4) % 6 + 1 )); _LM_CUR=0; _LM_TOP=0; _LM_SEARCH=""; _lm_load_tab_async; [ "$_LM_REQ_QUIT" = "1" ] && break ;;
+                    5) IFS= read -rsn1 -t 1 _ </dev/tty; _LM_CUR=$((_LM_CUR - _LM_PAGE)); [ "$_LM_CUR" -lt 0 ] && _LM_CUR=0; _LM_DIRTY=1 ;;
+                    6) IFS= read -rsn1 -t 1 _ </dev/tty; _LM_CUR=$((_LM_CUR + _LM_PAGE)); [ "$_LM_CUR" -ge "$_LM_VCNT" ] && _LM_CUR=$((_LM_VCNT > 0 ? _LM_VCNT - 1 : 0)); _LM_DIRTY=1 ;;
+                    H) _LM_CUR=0; _LM_DIRTY=1 ;;
+                    F) _LM_CUR=$((_LM_VCNT > 0 ? _LM_VCNT - 1 : 0)); _LM_DIRTY=1 ;;
+                esac
+            else
+                if [ -n "$_LM_SEARCH" ]; then
+                    _LM_SEARCH=""; _LM_CUR=0; _LM_TOP=0; _lm_build_view; _LM_DIRTY=1
+                fi
+            fi
+            continue
+        fi
+
+        case "$_k" in
+            q|Q) break ;;
+            $'\t')
+                _LM_TAB=$((_LM_TAB % 6 + 1)); _LM_CUR=0; _LM_TOP=0; _LM_SEARCH=""
+                _lm_load_tab_async; [ "$_LM_REQ_QUIT" = "1" ] && break ;;
+            1|2|3|4|5|6)
+                if [ "$_LM_TAB" != "$_k" ]; then
+                    _LM_TAB="$_k"; _LM_CUR=0; _LM_TOP=0; _LM_SEARCH=""
+                    _lm_load_tab_async; [ "$_LM_REQ_QUIT" = "1" ] && break
+                fi ;;
+            k) [ "$_LM_CUR" -gt 0 ] && _LM_CUR=$((_LM_CUR - 1)) ;;
+            j) [ "$_LM_CUR" -lt $((_LM_VCNT - 1)) ] && _LM_CUR=$((_LM_CUR + 1)) ;;
+            \?|h)
+                _lm_show_help; _LM_DIRTY=1; tput civis 2>/dev/null ;;
+            /)
+                tput cnorm 2>/dev/null; stty echo 2>/dev/null
+                _lm_p '\n검색어 입력 (빈 값=초기화): '
+                IFS= read -r _LM_SEARCH </dev/tty
+                _LM_CUR=0; _LM_TOP=0; _lm_build_view; _LM_DIRTY=1; tput civis 2>/dev/null ;;
+            r)
+                _lm_load_summary; _lm_load_tab_async; [ "$_LM_REQ_QUIT" = "1" ] && break
+                _LM_MSG="✔ 호스팅 스택 상태 새로고침 완료"; _LM_DIRTY=1 ;;
+            *)
+                _idx=""
+                [ "$_LM_VCNT" -gt 0 ] && _idx="${_LM_VIEW[$_LM_CUR]}"
+                case "$_LM_TAB" in
+                    1)
+                        case "$_k" in
+                            "") [ -n "$_idx" ] && { _lm_svc_action "menu" "$_idx"; _LM_DIRTY=1; tput civis 2>/dev/null; } ;;
+                            s)  [ -n "$_idx" ] && { _lm_svc_action "restart" "$_idx"; _LM_DIRTY=1; tput civis 2>/dev/null; } ;;
+                            x)  [ -n "$_idx" ] && { _lm_svc_action "stop" "$_idx"; _LM_DIRTY=1; tput civis 2>/dev/null; } ;;
+                            t)
+                                if [ -n "$_idx" ]; then
+                                    IFS='|' read -r _tp _f1 _f2 _f3 < <(printf '%s\n' "${_LM_META[$_idx]}")
+                                    _lm_syntax_check "$_f1"
+                                else
+                                    _lm_syntax_check "ALL"
+                                fi
+                                _LM_DIRTY=1; tput civis 2>/dev/null ;;
+                            l)  [ -n "$_idx" ] && { _lm_svc_action "log" "$_idx"; _LM_DIRTY=1; tput civis 2>/dev/null; } ;;
+                            p)  _lm_run_tool "fn:stack_pstree"; _LM_DIRTY=1; tput civis 2>/dev/null ;;
+                        esac
+                        ;;
+                    2)
+                        case "$_k" in
+                            ""|e)
+                                [ -n "$_idx" ] && { _lm_edit_file "${_LM_IDS[$_idx]}"; _LM_DIRTY=1; tput civis 2>/dev/null; } ;;
+                            t)
+                                _lm_syntax_check "${_LM_WEB_SVC}"
+                                _LM_DIRTY=1; tput civis 2>/dev/null ;;
+                            R)
+                                if [ "$_LM_WEB_SVC" != "-" ]; then
+                                    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                    _lm_svc_ctrl "$_LM_WEB_SVC" reload && _LM_MSG="✔ ${_LM_WEB_SVC} Graceful 리로드 완료" || _LM_MSG="✖ ${_LM_WEB_SVC} 리로드 실패"
+                                    _lm_pause
+                                fi
+                                _LM_DIRTY=1; tput civis 2>/dev/null ;;
+                            p)  _lm_run_tool "fn:web_ping"; _LM_DIRTY=1; tput civis 2>/dev/null ;;
+                            i)
+                                if [ -n "$_idx" ] && [ -f "${_LM_IDS[$_idx]}" ]; then
+                                    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                    _lm_p '\033[1;36m◈ 미리보기: %s (상위 45줄)\033[0m\n\n' "${_LM_IDS[$_idx]}"
+                                    head -n 45 "${_LM_IDS[$_idx]}"
+                                    _lm_pause
+                                fi
+                                _LM_DIRTY=1; tput civis 2>/dev/null ;;
+                        esac
+                        ;;
+                    3)
+                        case "$_k" in
+                            ""|e)
+                                if [ -n "$_idx" ]; then
+                                    IFS='|' read -r _tp _f1 _f2 _f3 < <(printf '%s\n' "${_LM_META[$_idx]}")
+                                    if [ "$_tp" = "mailq" ]; then
+                                        _lm_run_tool "fn:mail_queue"
+                                    else
+                                        _lm_edit_file "${_LM_IDS[$_idx]}"
+                                    fi
+                                    _LM_DIRTY=1; tput civis 2>/dev/null
+                                fi ;;
+                            v)  _lm_run_tool "fn:mail_queue"; _LM_DIRTY=1; tput civis 2>/dev/null ;;
+                            F)
+                                tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                (postqueue -f 2>&1 || sendmail -q 2>&1) && _LM_MSG="✔ 메일 큐 플러시 완료" || _LM_MSG="✖ 메일 큐 플러시 실패"
+                                _lm_load_tab; _lm_build_view; _lm_pause; _LM_DIRTY=1; tput civis 2>/dev/null ;;
+                            t)  _lm_syntax_check "ALL"; _LM_DIRTY=1; tput civis 2>/dev/null ;;
+                            l)
+                                tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                _lm_p '\033[1;36m◈ 메일 로그 최근 45줄\033[0m\n\n'
+                                tail -n 45 /var/log/maillog /var/log/mail.log 2>/dev/null || echo "메일 로그 파일 없음"
+                                _lm_pause; _LM_DIRTY=1; tput civis 2>/dev/null ;;
+                            m)  _lm_run_tool "mailc"; _lm_load_summary; _lm_load_tab; _lm_build_view; _LM_DIRTY=1; tput civis 2>/dev/null ;;
+                        esac
+                        ;;
+                    4)
+                        case "$_k" in
+                            ""|e|i)
+                                if [ -n "$_idx" ]; then
+                                    IFS='|' read -r _tp _f1 _f2 _f3 < <(printf '%s\n' "${_LM_META[$_idx]}")
+                                    if [ "$_tp" = "db" ]; then
+                                        _lm_run_tool "fn:db_status"
+                                    elif [ "$_tp" = "ssl" ]; then
+                                        tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                        _lm_p '\033[1;36m◈ SSL 인증서 상세: %s\033[0m\n\n' "$_f1"
+                                        openssl x509 -in "$_f1" -noout -subject -issuer -dates -ext subjectAltName 2>&1
+                                        _lm_pause
+                                    else
+                                        _lm_edit_file "${_LM_IDS[$_idx]}"
+                                    fi
+                                    _LM_DIRTY=1; tput civis 2>/dev/null
+                                fi ;;
+                            d)  _lm_run_tool "fn:db_status"; _LM_DIRTY=1; tput civis 2>/dev/null ;;
+                            c)  _lm_run_tool "ssl"; _lm_load_summary; _lm_load_tab; _lm_build_view; _LM_DIRTY=1; tput civis 2>/dev/null ;;
+                        esac
+                        ;;
+                    5|6)
+                        case "$_k" in
+                            "")
+                                [ -z "$_idx" ] && continue
+                                _tkey="${_LM_IDS[$_idx]}"
+                                _lm_run_tool "$_tkey"
+                                _lm_load_summary; _lm_load_tab; _lm_build_view
+                                _LM_DIRTY=1; tput civis 2>/dev/null ;;
+                        esac
+                        ;;
+                esac
+                ;;
+        esac
+    done
+
+    tput cnorm 2>/dev/null
+    stty sane 2>/dev/null
+    [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+    printf '\n'
+}
+
+# ==============================================================================
 # 상위 통합 TUI 관리 허브: tms (Unified TUI Control Center)
 # - 모든 Unified TUI 스튜디오(nms/dms/pms/ums/backup_tui/dkms/pxms)를 한 화면에서
 #   실시간 상태 요약과 함께 일괄 선택·실행(종료 후 자동 복귀)하는 마스터 허브
@@ -22624,7 +23724,22 @@ _tm_load_items() {
     _TM_BADGE[6]="$_px_b"
     _TM_DESC[6]="PVE VM/LXC 제어·스냅샷·백업·스토리지/ISO·노드Task·36종 고급메뉴"
 
-    _TM_TOTAL=7
+    # 8. LAMP & Hosting Stack (lms)
+    local _lm_w="-" _lm_d="-" _lm_m="-" _lm_on=0 _lm_s
+    for _lm_s in httpd apache2 nginx; do
+        [ "$(_lm_svc_state "$_lm_s")" = "active" ] && { _lm_w="ON"; _lm_on=$((_lm_on + 1)); break; }
+    done
+    for _lm_s in mariadb mysqld mysql; do
+        [ "$(_lm_svc_state "$_lm_s")" = "active" ] && { _lm_d="ON"; _lm_on=$((_lm_on + 1)); break; }
+    done
+    for _lm_s in postfix sendmail dovecot; do
+        [ "$(_lm_svc_state "$_lm_s")" = "active" ] && { _lm_m="ON"; _lm_on=$((_lm_on + 1)); break; }
+    done
+    _TM_KEYS[7]="8"; _TM_FN[7]="lms"; _TM_NAMES[7]="LAMP & Hosting Stack Studio [lms]"; _TM_STATE[7]="ready"
+    _TM_BADGE[7]="W:${_lm_w} D:${_lm_d} M:${_lm_m}"
+    _TM_DESC[7]="Apache/Nginx·PHP-FPM·DB·Postfix/Dovecot·BIND·SSL·FTP·구축가이드 통합"
+
+    _TM_TOTAL=8
 }
 
 _tm_build_view() {
@@ -22700,7 +23815,7 @@ _tm_render_full() {
     printf '\033[H'
     _tm_p "${_TUI_HDR_ACC} ◈ Unified TUI Control Center [tms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}OS:%s  Load:%s  MEM:%s\033[K${_TUI_RST}\n" \
         "$_TM_HOST" "${_TM_OS:0:28}" "$_TM_LOAD" "$_TM_MEM"
-    _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: 7] ${_TUI_RST}  ${_TUI_INFO}원클릭 번호 [1~7] 또는 ↑↓ + Enter 로 진입 (종료 시 허브 자동 복귀)${_TUI_RST}\033[K\n"
+    _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: 8] ${_TUI_RST}  ${_TUI_INFO}원클릭 번호 [1~8] 또는 ↑↓ + Enter 로 진입 (종료 시 허브 자동 복귀)${_TUI_RST}\033[K\n"
     if [ -n "$_TM_SEARCH" ]; then
         _tm_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}──────────────────────────────────────────────${_TUI_RST}\033[K\n" "$_TM_SEARCH" "$_TM_VCNT"
     else
@@ -22724,8 +23839,8 @@ _tm_render_full() {
     done
 
     _tm_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
-    _tm_p "${_TUI_KEY}[Enter]${_TUI_RST}실행  ${_TUI_KEY}[1-7]${_TUI_RST}스튜디오 즉시점프  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[r]${_TUI_RST}상태새로고침  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q]${_TUI_RST}종료\033[K\n"
-    _tm_p "${_TUI_DIM}Direct CLI: nms(네트워크) · dms(데몬) · pms(패키지) · ums(사용자) · backup_tui(백업) · dkms(도커) · pxms(PVE)${_TUI_RST}\033[K\n"
+    _tm_p "${_TUI_KEY}[Enter]${_TUI_RST}실행  ${_TUI_KEY}[1-8]${_TUI_RST}스튜디오 즉시점프  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[r]${_TUI_RST}상태새로고침  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q]${_TUI_RST}종료\033[K\n"
+    _tm_p "${_TUI_DIM}Direct CLI: nms(네트워크) · dms(데몬) · pms(패키지) · ums(사용자) · backup_tui(백업) · dkms(도커) · pxms(PVE) · lms(LAMP/메일)${_TUI_RST}\033[K\n"
     _tm_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_TM_MSG:-}"
     _TM_DIRTY=0
     _TM_PREV_CUR="$_TM_CUR"
@@ -22772,7 +23887,7 @@ tms() {
     _TM_DIRTY=1
     _tm_load_items
     _tm_build_view
-    _TM_MSG="✔ Unified TUI Hub 준비 완료 ([1~7] 즉시실행, ↑↓+Enter, / 검색, q 종료)"
+    _TM_MSG="✔ Unified TUI Hub 준비 완료 ([1~8] 즉시실행, ↑↓+Enter, / 검색, q 종료)"
 
     local _old_trap _k _k2 _k3 _idx
     _old_trap=$(trap -p INT)
@@ -22808,7 +23923,7 @@ tms() {
             q|Q) break ;;
             k) [ "$_TM_CUR" -gt 0 ] && _TM_CUR=$((_TM_CUR - 1)) ;;
             j) [ "$_TM_CUR" -lt $((_TM_VCNT - 1)) ] && _TM_CUR=$((_TM_CUR + 1)) ;;
-            1|2|3|4|5|6|7)
+            1|2|3|4|5|6|7|8)
                 _tm_launch $((_k - 1))
                 ;;
             "")
@@ -22831,7 +23946,7 @@ tms() {
             \?|h)
                 tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
                 _tm_p "${_TUI_HDR_ACC} ◈ Unified TUI Control Center [tms] 도움말 \033[K${_TUI_RST}\n\n"
-                _tm_p "  ${_TUI_KEY}[1~7]${_TUI_RST}     : 해당 Unified TUI 스튜디오 즉시 실행 (종료 시 tms 로 복귀)\n"
+                _tm_p "  ${_TUI_KEY}[1~8]${_TUI_RST}     : 해당 Unified TUI 스튜디오 즉시 실행 (종료 시 tms 로 복귀)\n"
                 _tm_p "  ${_TUI_KEY}[↑↓/j/k]${_TUI_RST}  : 스튜디오 선택 이동     ${_TUI_KEY}[Enter]${_TUI_RST} : 선택 스튜디오 실행\n"
                 _tm_p "  ${_TUI_KEY}[/]${_TUI_RST}       : 키워드 필터            ${_TUI_KEY}[ESC]${_TUI_RST}   : 검색 초기화\n"
                 _tm_p "  ${_TUI_KEY}[r]${_TUI_RST}       : 실시간 상태 새로고침   ${_TUI_KEY}[q]${_TUI_RST}     : 종료\n\n"
