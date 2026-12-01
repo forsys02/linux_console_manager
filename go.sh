@@ -15831,6 +15831,195 @@ _tui_poll_tab_load() {
 }
 
 # ==============================================================================
+# 공통 TUI 코어 헬퍼 (_tui_*) - 신규 스튜디오(fsms/sslms/prms/clms/ssms/pdms/bms/lamams) 공용
+# - Bash 2.05/3.x+ & EUC-KR/UTF-8 완벽 호환 (연관배열/프로세스치환 미사용)
+# - _tui_fit 은 서브셸 없이 _TUI_FIT_OUT 반환 (무깜빡임 초고속 델타 렌더)
+# ==============================================================================
+
+_tui_p() {
+    local _fmt="$1"
+    shift
+    if [ "${_TUI_ENC:-utf8}" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
+        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+    else
+        printf "$_fmt" "$@"
+    fi
+}
+
+_tui_detect_env() {
+    _tui_theme_init
+    _TUI_ENC="utf8"
+    local _loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
+    case "$_loc" in
+        *[Ee][Uu][Cc]*[Kk][Rr]*|*[Kk][Ss][Cc]*|*[Cc][Pp]949*) _TUI_ENC="euckr" ;;
+    esac
+    _TUI_HOST=$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo "linux")
+    _TUI_OS="Linux"
+    if [ -r /etc/os-release ]; then
+        _TUI_OS=$(awk -F= '/^PRETTY_NAME=/{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null)
+    elif [ -r /etc/redhat-release ]; then
+        _TUI_OS=$(head -n 1 /etc/redhat-release 2>/dev/null)
+    fi
+    [ -z "$_TUI_OS" ] && _TUI_OS=$(uname -sr 2>/dev/null || echo "Linux")
+
+    _TUI_ROWS=$(tput lines 2>/dev/null || echo 24)
+    _TUI_COLS=$(tput cols 2>/dev/null || echo 100)
+    case "$_TUI_ROWS" in ''|*[!0-9]*) _TUI_ROWS=24 ;; esac
+    case "$_TUI_COLS" in ''|*[!0-9]*) _TUI_COLS=100 ;; esac
+    [ "$_TUI_ROWS" -lt 16 ] && _TUI_ROWS=16
+    [ "$_TUI_COLS" -lt 76 ] && _TUI_COLS=76
+    _TUI_LIST_MAX=$((_TUI_ROWS - 9))
+    [ "$_TUI_LIST_MAX" -lt 6 ] && _TUI_LIST_MAX=6
+
+    local _w=$((_TUI_COLS - 2)) _dc="─"
+    [ "$_TUI_ENC" = "euckr" ] && _dc="-"
+    [ "$_w" -gt 120 ] && _w=120
+    _TUI_DIV_LINE=$(awk -v n="$_w" -v c="$_dc" 'BEGIN{for(i=0;i<n;i++) printf "%s", c}')
+}
+
+_tui_fit() {
+    local _s="$1" _max="$2"
+    _s="${_s//$'\r'/}"
+    _s="${_s//$'\n'/ }"
+    local _clen=${#_s} _blen _dw _pad="" _i _old_lc="${LC_ALL-__UNSET__}"
+    LC_ALL=C
+    _blen=${#_s}
+    if [ "$_old_lc" = "__UNSET__" ]; then unset LC_ALL; else LC_ALL="$_old_lc"; fi
+    if [ "$_blen" -eq "$_clen" ]; then
+        _dw=$_clen
+        if [ "$_dw" -gt "$_max" ]; then
+            _s="${_s:0:$((_max - 1))}~"
+            _dw=$_max
+        fi
+    else
+        if [ "$_TUI_ENC" = "utf8" ]; then
+            _dw=$(( (_blen - _clen) / 2 + _clen ))
+        else
+            _dw=$_blen
+        fi
+        if [ "$_dw" -gt "$_max" ]; then
+            local _out="" _ow=0 _ch _cb _cw
+            _i=0
+            while [ "$_i" -lt "$_clen" ]; do
+                _ch="${_s:$_i:1}"
+                LC_ALL=C; _cb=${#_ch}
+                if [ "$_old_lc" = "__UNSET__" ]; then unset LC_ALL; else LC_ALL="$_old_lc"; fi
+                [ "$_cb" -gt 1 ] && _cw=2 || _cw=1
+                if [ $((_ow + _cw + 1)) -gt "$_max" ]; then
+                    _out="${_out}~"
+                    _ow=$((_ow + 1))
+                    break
+                fi
+                _out="${_out}${_ch}"
+                _ow=$((_ow + _cw))
+                _i=$((_i + 1))
+            done
+            _s="$_out"
+            _dw="$_ow"
+        fi
+    fi
+    while [ "$_dw" -lt "$_max" ]; do
+        _pad="${_pad} "
+        _dw=$((_dw + 1))
+    done
+    _TUI_FIT_OUT="${_s}${_pad}"
+}
+
+_tui_enter() {
+    tput civis 2>/dev/null
+    stty -echo 2>/dev/null
+    printf '\033[2J\033[H'
+}
+
+_tui_leave() {
+    tput cnorm 2>/dev/null
+    stty sane 2>/dev/null
+    printf '\033[2J\033[H'
+}
+
+_tui_pause() {
+    local _msg="${1:-아무 키나 누르면 스튜디오로 돌아갑니다...}"
+    _tui_p "\n${_TUI_WARN}[%s]${_TUI_RST}" "$_msg"
+    IFS= read -rsn1 _ </dev/tty
+}
+
+_tui_confirm() {
+    local _prompt="$1" _ans=""
+    _tui_p "\n${_TUI_ERR}⚠ %s${_TUI_RST} [y/N]: " "$_prompt"
+    IFS= read -r _ans </dev/tty
+    case "$_ans" in
+        y|Y|yes|YES) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+_tui_read_key() {
+    local _k="" _k2="" _k3="" _k4="" _tmo="0.05"
+    [ "${BASH_VERSINFO[0]:-3}" -lt 4 ] && _tmo="1"
+    _TUI_K=""
+    IFS= read -rsn1 _k </dev/tty || { _TUI_K="QUIT"; return 0; }
+    if [ "$_k" = $'\x1b' ]; then
+        if IFS= read -rsn1 -t "$_tmo" _k2 </dev/tty; then
+            if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                IFS= read -rsn1 -t "$_tmo" _k3 </dev/tty
+                case "$_k3" in
+                    A) _TUI_K="UP" ;;
+                    B) _TUI_K="DOWN" ;;
+                    C) _TUI_K="RIGHT" ;;
+                    D) _TUI_K="LEFT" ;;
+                    H) _TUI_K="HOME" ;;
+                    F) _TUI_K="END" ;;
+                    5) IFS= read -rsn1 -t "$_tmo" _k4 </dev/tty; _TUI_K="PGUP" ;;
+                    6) IFS= read -rsn1 -t "$_tmo" _k4 </dev/tty; _TUI_K="PGDN" ;;
+                    1) IFS= read -rsn1 -t "$_tmo" _k4 </dev/tty; _TUI_K="HOME" ;;
+                    4) IFS= read -rsn1 -t "$_tmo" _k4 </dev/tty; _TUI_K="END" ;;
+                    *) _TUI_K="NONE" ;;
+                esac
+            elif [ "$_k2" = $'\x1b' ]; then
+                _TUI_K="ESC"
+            else
+                _TUI_K="NONE"
+            fi
+        else
+            _TUI_K="ESC"
+        fi
+    elif [ -z "$_k" ]; then
+        _TUI_K="ENTER"
+    elif [ "$_k" = $'\t' ]; then
+        _TUI_K="TAB"
+    else
+        _TUI_K="$_k"
+    fi
+}
+
+_tui_run_scut() {
+    local _sc="$1"
+    _tui_leave
+    if declare -f process_commands >/dev/null 2>&1; then
+        process_commands "$_sc"
+    else
+        echo "서브메뉴 실행 불가: $_sc"
+        _tui_pause
+    fi
+    _tui_enter
+}
+
+_tui_render_tabs() {
+    local _cur="$1"
+    shift
+    local _i=1 _lbl
+    for _lbl in "$@"; do
+        if [ "$_i" = "$_cur" ]; then
+            _tui_p "${_TUI_TAB_ON} [%d]%s ${_TUI_RST} " "$_i" "$_lbl"
+        else
+            _tui_p "${_TUI_TAB_OFF} [%d]%s ${_TUI_RST} " "$_i" "$_lbl"
+        fi
+        _i=$((_i + 1))
+    done
+    printf '\033[K\n'
+}
+
+# ==============================================================================
 # 통합 도커·컴포즈 관리 TUI: dkms (Docker & Compose Manager Studio)
 # - Portainer + Dockge 핵심 기능을 콘솔에서 방향키 + 엔터 + 원키 단축키로 통합 제어
 # - 6개 탭: [1]Containers [2]Stacks(Compose) [3]Images [4]Volumes [5]Networks [6]System&Stats
@@ -27848,6 +28037,3318 @@ lgms() {
 logms() { lgms "$@"; }
 
 # ==============================================================================
+# 통합 파일시스템·디스크·LVM·Swap 스튜디오: fsms (Filesystem & Storage Studio)
+# - 5개 탭: [1]Mounts&DF [2]Disk&SMART [3]LVM&ThinPool [4]Swap&Loop [5]AllTools
+# - 공통 TUI 코어(_tui_*) 적용, Bash 2.05/3.x+ & EUC-KR/UTF-8 완벽 호환
+# ==============================================================================
+
+_fs_add_row() {
+    _FS_ID[$_FS_TOT]="$1"
+    _FS_C1[$_FS_TOT]="$2"
+    _FS_C2[$_FS_TOT]="$3"
+    _FS_C3[$_FS_TOT]="$4"
+    _FS_ST[$_FS_TOT]="$5"
+    _FS_META[$_FS_TOT]="$6"
+    _FS_TOT=$((_FS_TOT + 1))
+}
+
+_fs_load_summary() {
+    local _dmax _imax _sw _vg _lv
+    _dmax=$(df -P -k 2>/dev/null | awk 'NR>1 && $1 ~ /^\// {gsub(/%/,"",$5); if($5+0>m) m=$5+0} END{print m+0}')
+    _imax=$(df -P -i 2>/dev/null | awk 'NR>1 && $1 ~ /^\// {gsub(/%/,"",$5); if($5+0>m) m=$5+0} END{print m+0}')
+    _sw=$(awk 'NR>1 {u+=$4; t+=$3} END{if(t>0) printf "%.0f%%(%dM)", u*100/t, int(t/1024); else print "OFF"}' /proc/swaps 2>/dev/null)
+    _vg=0; _lv=0
+    if command -v vgs >/dev/null 2>&1; then
+        _vg=$(vgs --noheadings 2>/dev/null | wc -l | tr -d ' \r\n')
+        _lv=$(lvs --noheadings 2>/dev/null | wc -l | tr -d ' \r\n')
+    fi
+    _FS_SUM="MaxDF:${_dmax:-0}%  Inode:${_imax:-0}%  Swap:${_sw:-OFF}  LVM:${_vg:-0}VG/${_lv:-0}LV"
+}
+
+_fs_load_tab() {
+    _FS_ID=(); _FS_C1=(); _FS_C2=(); _FS_C3=(); _FS_ST=(); _FS_META=()
+    _FS_TOT=0
+    local _tmp="/tmp/.go_fs_$$" _line _st _p _u _t _a _pct _mnt _fst _ipct
+    rm -f "$_tmp" 2>/dev/null
+
+    case "$_FS_TAB" in
+        1) # Mounts & DF & Inode
+            df -P -i 2>/dev/null >"${_tmp}.i"
+            df -P -T -h 2>/dev/null >"${_tmp}.h"
+            awk '
+                NR==FNR { if(NR>1 && NF>=6) ino[$6]=$5; next }
+                NR>1 && NF>=7 {
+                    mp=$7; ip=(mp in ino)?ino[mp]:"-";
+                    printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", mp, $2, $1, $4"/"$3, $6, ip, $5
+                }
+            ' "${_tmp}.i" "${_tmp}.h" >"$_tmp" 2>/dev/null
+            rm -f "${_tmp}.i" "${_tmp}.h" 2>/dev/null
+            while IFS=$'\t' read -r _mnt _fst _dev _usz _pct _ipct _avail; do
+                [ -z "$_mnt" ] && continue
+                case "$_fst" in tmpfs|devtmpfs|squashfs|overlay) ;; esac
+                local _pn="${_pct%%%}" _in="${_ipct%%%}"
+                case "$_pn" in ''|*[!0-9]*) _pn=0 ;; esac
+                case "$_in" in ''|*[!0-9]*) _in=0 ;; esac
+                _st="ok"
+                if [ "$_pn" -ge 90 ] || [ "$_in" -ge 90 ]; then _st="err"
+                elif [ "$_pn" -ge 75 ] || [ "$_in" -ge 75 ]; then _st="warn"
+                fi
+                _fs_add_row "$_mnt" "$_mnt" "${_pct} (${_usz}) I:${_ipct}" "[${_fst}] ${_dev} (여유:${_avail})" "$_st" "${_dev}|${_fst}|${_mnt}"
+            done < "$_tmp"
+            ;;
+
+        2) # Disk & Partition & SMART
+            if command -v lsblk >/dev/null 2>&1; then
+                lsblk -P -o NAME,TYPE,SIZE,FSTYPE,MOUNTPOINT,MODEL 2>/dev/null >"$_tmp"
+                while IFS= read -r _line; do
+                    [ -z "$_line" ] && continue
+                    local NAME="" TYPE="" SIZE="" FSTYPE="" MOUNTPOINT="" MODEL=""
+                    eval "$_line" 2>/dev/null
+                    [ -z "$NAME" ] && continue
+                    case "$TYPE" in loop|rom) continue ;; esac
+                    _st="ok"
+                    [ "$TYPE" = "disk" ] && _st="info"
+                    local _lbl="/dev/${NAME}" _desc=""
+                    [ "$TYPE" != "disk" ] && _lbl="  |- /dev/${NAME}"
+                    _desc="${FSTYPE:-raw}"
+                    [ -n "$MOUNTPOINT" ] && _desc="${_desc} -> ${MOUNTPOINT}"
+                    [ -n "$MODEL" ] && _desc="${_desc} (${MODEL})"
+                    _fs_add_row "/dev/${NAME}" "$_lbl" "${TYPE} ${SIZE}" "$_desc" "$_st" "${TYPE}|/dev/${NAME}|${MOUNTPOINT}"
+                done < "$_tmp"
+            else
+                awk 'NR>2 && $4!="" {printf "/dev/%s\t%s\t%dMB\n",$4,$4,int($3/1024)}' /proc/partitions 2>/dev/null >"$_tmp"
+                while IFS=$'\t' read -r _dev _nm _sz; do
+                    _fs_add_row "$_dev" "$_dev" "$_sz" "partition/disk" "ok" "part|${_dev}|"
+                done < "$_tmp"
+            fi
+            ;;
+
+        3) # LVM & Thin-Pool
+            if command -v vgs >/dev/null 2>&1; then
+                vgs --noheadings --units g --separator '|' -o vg_name,vg_size,vg_free,pv_count,lv_count 2>/dev/null >"$_tmp"
+                while IFS='|' read -r _vn _vs _vf _pc _lc; do
+                    _vn=$(printf '%s' "$_vn" | tr -d ' ')
+                    [ -z "$_vn" ] && continue
+                    _fs_add_row "vg:${_vn}" "[VG] ${_vn}" "Size:${_vs} Free:${_vf}" "PV:${_pc} LV:${_lc}" "info" "vg|${_vn}|"
+                done < "$_tmp"
+                lvs --noheadings --units g --separator '|' -o lv_path,vg_name,lv_name,lv_size,data_percent,lv_attr 2>/dev/null >"$_tmp"
+                while IFS='|' read -r _lp _vg _ln _ls _dp _la; do
+                    _lp=$(printf '%s' "$_lp" | tr -d ' ')
+                    _ln=$(printf '%s' "$_ln" | tr -d ' ')
+                    _dp=$(printf '%s' "$_dp" | tr -d ' ')
+                    [ -z "$_ln" ] && continue
+                    [ -z "$_lp" ] && _lp="/dev/${_vg}/${_ln}"
+                    _st="ok"
+                    if [ -n "$_dp" ]; then
+                        local _dpi="${_dp%%.*}"
+                        case "$_dpi" in ''|*[!0-9]*) _dpi=0 ;; esac
+                        [ "$_dpi" -ge 85 ] && _st="err"
+                        [ "$_dpi" -ge 70 ] && [ "$_dpi" -lt 85 ] && _st="warn"
+                    fi
+                    local _tag="LV"
+                    case "$_la" in t*) _tag="THIN-POOL" ;; V*) _tag="THIN-LV" ;; esac
+                    _fs_add_row "lv:${_lp}" "[${_tag}] ${_vg}/${_ln}" "${_ls}${_dp:+ (${_dp}%)}" "${_lp} attr:${_la}" "$_st" "lv|${_lp}|${_vg}"
+                done < "$_tmp"
+                pvs --noheadings --units g --separator '|' -o pv_name,vg_name,pv_size,pv_free 2>/dev/null >"$_tmp"
+                while IFS='|' read -r _pn _vg _ps _pf; do
+                    _pn=$(printf '%s' "$_pn" | tr -d ' ')
+                    [ -z "$_pn" ] && continue
+                    _fs_add_row "pv:${_pn}" "[PV] ${_pn}" "Size:${_ps} Free:${_pf}" "VG:${_vg:-미할당}" "dim" "pv|${_pn}|${_vg}"
+                done < "$_tmp"
+            fi
+            if [ "$_FS_TOT" -eq 0 ]; then
+                _fs_add_row "none" "(LVM 볼륨 없음 / lvm2 미설치)" "-" "[l] 키로 [lvm] 메뉴 이동 또는 disksetup 실행" "dim" "none||"
+            fi
+            ;;
+
+        4) # Swap & Loop Devices
+            local _swp=$(cat /proc/sys/vm/swappiness 2>/dev/null || echo "-")
+            _fs_add_row "sys:swappiness" "[SYS] vm.swappiness" "현재값: ${_swp}" "[s] 키로 swappiness 즉시 변경 (권장 1~10)" "info" "swappiness|${_swp}|"
+            awk 'NR>1 {printf "%s\t%s\t%dMB\t%dMB\t%s\n",$1,$2,int($3/1024),int($4/1024),$5}' /proc/swaps 2>/dev/null >"$_tmp"
+            while IFS=$'\t' read -r _sn _styp _ssz _sus _spri; do
+                [ -z "$_sn" ] && continue
+                _fs_add_row "swap:${_sn}" "[SWAP] ${_sn}" "사용:${_sus}/${_ssz}" "타입:${_styp} 우선순위:${_spri} ([x]해제)" "ok" "swap|${_sn}|"
+            done < "$_tmp"
+            if command -v losetup >/dev/null 2>&1; then
+                losetup -a 2>/dev/null >"$_tmp"
+                while IFS= read -r _line; do
+                    [ -z "$_line" ] && continue
+                    local _ld="${_line%%:*}" _lb="${_line#*: }"
+                    _fs_add_row "loop:${_ld}" "[LOOP] ${_ld}" "ATTACHED" "${_lb} ([u]해제)" "warn" "loop|${_ld}|"
+                done < "$_tmp"
+            fi
+            ;;
+
+        5) # AllTools
+            _fs_add_row "fn:disksetup"  "disksetup - 신규 디스크 파티션/포맷 마법사" "[내장마법사]" "LVM·ext4·fstab 대화형 자동 디스크 셋업" "ok" ""
+            _fs_add_row "fn:dfmonitor"  "dfmonitor - 실시간 디스크 모니터링" "[실시간]" "주요 파티션 사용률 지속 감시" "ok" ""
+            _fs_add_row "fn:fstab"      "vi2 /etc/fstab (안전 백업 편집)" "[설정편집]" "fstab 수정 후 mount -a 검증 권장" "info" ""
+            _fs_add_row "fn:mount_a"    "mount -a (fstab 전체 마운트 테스트)" "[안전검증]" "부팅 전 fstab 문법/마운트 정상 확인" "info" ""
+            _fs_add_row "fn:fstrim"     "fstrim -av (SSD / Thin-Pool 공간 회수)" "[최적화]" "미사용 블록 TRIM 회수 실행" "warn" ""
+            _fs_add_row "scut:f"        "[f] 파일시스템 관리 전체 메뉴" "[go.env]" "기존 [f] 레거시 명령어 전체 목록" "dim" ""
+            _fs_add_row "scut:lvm"      "[lvm] Logical Volume Manager 메뉴" "[go.env]" "PV/VG/LV/Thin-Pool 전체 명령어" "dim" ""
+            _fs_add_row "scut:swap"     "[swap] 스왑 메모리 관리 메뉴" "[go.env]" "스왑 파일 생성·해제·rc.local 등록" "dim" ""
+            _fs_add_row "scut:losetup"  "[losetup] 루프 디바이스 & 이미지 마운트" "[go.env]" "디스크/LV 이미지 마운트 명령 모음" "dim" ""
+            _fs_add_row "scut:sgdisk"   "[sgdisk] GPT 파티션 테이블 관리" "[go.env]" "sgdisk/fdisk 파티션 백업·복구" "dim" ""
+            _fs_add_row "scut:nfs"      "[nfs] NFS 서버 / 클라이언트 마운트" "[go.env]" "NFS 공유·exports·클라이언트 마운트" "dim" ""
+            _fs_add_row "scut:smb"      "[smb] Samba(SMB) 공유 마운트" "[go.env]" "Samba 서버·클라이언트 관리" "dim" ""
+            ;;
+    esac
+    rm -f "$_tmp" 2>/dev/null
+}
+
+_fs_build_view() {
+    _FS_VIEW=(); _FS_VCNT=0
+    local _i=0 _q _hay
+    _q=$(printf '%s' "$_FS_SEARCH" | tr '[:upper:]' '[:lower:]')
+    while [ "$_i" -lt "$_FS_TOT" ]; do
+        if [ -z "$_q" ]; then
+            _FS_VIEW[$_FS_VCNT]="$_i"; _FS_VCNT=$((_FS_VCNT + 1))
+        else
+            _hay=$(printf '%s %s %s' "${_FS_C1[$_i]}" "${_FS_C2[$_i]}" "${_FS_C3[$_i]}" | tr '[:upper:]' '[:lower:]')
+            case "$_hay" in *"$_q"*) _FS_VIEW[$_FS_VCNT]="$_i"; _FS_VCNT=$((_FS_VCNT + 1)) ;; esac
+        fi
+        _i=$((_i + 1))
+    done
+    [ "$_FS_CUR" -ge "$_FS_VCNT" ] && _FS_CUR=$((_FS_VCNT > 0 ? _FS_VCNT - 1 : 0))
+    [ "$_FS_CUR" -lt 0 ] && _FS_CUR=0
+    if [ "$_FS_CUR" -lt "$_FS_TOP" ]; then _FS_TOP="$_FS_CUR"
+    elif [ "$_FS_CUR" -ge $((_FS_TOP + _TUI_LIST_MAX)) ]; then _FS_TOP=$((_FS_CUR - _TUI_LIST_MAX + 1)); fi
+    [ "$_FS_TOP" -lt 0 ] && _FS_TOP=0
+}
+
+_fs_render_row() {
+    local _vidx="$1" _sel="$2" _idx="${_FS_VIEW[$1]}"
+    local _c1 _c2 _c3 _st="${_FS_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 56))
+    [ "$_w3" -lt 18 ] && _w3=18
+    _tui_fit "${_FS_C1[$_idx]}" 28; _c1="$_TUI_FIT_OUT"
+    _tui_fit "${_FS_C2[$_idx]}" 22; _c2="$_TUI_FIT_OUT"
+    _tui_fit "${_FS_C3[$_idx]}" "$_w3"; _c3="$_TUI_FIT_OUT"
+    case "$_st" in
+        err)  _sc="$_TUI_ERR" ;;
+        warn) _sc="$_TUI_WARN" ;;
+        info) _sc="$_TUI_INFO" ;;
+        dim)  _sc="$_TUI_DIM" ;;
+    esac
+    if [ "$_sel" = "1" ]; then
+        _tui_p "${_TUI_SEL_BG} > %s  %s  %s\033[K${_TUI_RST}" "$_c1" "$_c2" "$_c3"
+    else
+        _tui_p "   \033[1;37m%s\033[0m  ${_sc}%s${_TUI_RST}  ${_TUI_DIM}%s${_TUI_RST}\033[K" "$_c1" "$_c2" "$_c3"
+    fi
+}
+
+_fs_render_full() {
+    printf '\033[H'
+    _tui_p "${_TUI_HDR_ACC} ◈ Filesystem · Disk · LVM · Swap Studio [fsms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}%s\033[K${_TUI_RST}\n" "$_TUI_HOST" "$_FS_SUM"
+    _tui_render_tabs "$_FS_TAB" "Mounts&DF" "Disk&SMART" "LVM&Thin" "Swap&Loop" "AllTools"
+    if [ -n "$_FS_SEARCH" ]; then
+        _tui_p "${_TUI_DIV}───${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_FS_SEARCH" "$_FS_VCNT" "${_TUI_DIV_LINE:0:40}"
+    else
+        _tui_p "${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_TUI_DIV_LINE"
+    fi
+    case "$_FS_TAB" in
+        1) _tui_p "${_TUI_COL_HDR}   %-28s  %-22s  %s${_TUI_RST}\033[K\n" "MOUNT POINT" "USED / INODE" "TYPE / DEVICE / AVAIL" ;;
+        2) _tui_p "${_TUI_COL_HDR}   %-28s  %-22s  %s${_TUI_RST}\033[K\n" "DEVICE / PARTITION" "TYPE / SIZE" "FSTYPE / MOUNT / MODEL" ;;
+        3) _tui_p "${_TUI_COL_HDR}   %-28s  %-22s  %s${_TUI_RST}\033[K\n" "LVM OBJECT" "SIZE / USAGE" "PATH / ATTRIBUTES" ;;
+        4) _tui_p "${_TUI_COL_HDR}   %-28s  %-22s  %s${_TUI_RST}\033[K\n" "SWAP / LOOP" "STATE / USAGE" "DETAILS" ;;
+        5) _tui_p "${_TUI_COL_HDR}   %-28s  %-22s  %s${_TUI_RST}\033[K\n" "TOOL / MENU" "TYPE" "DESCRIPTION" ;;
+    esac
+    local _r=0 _vi
+    while [ "$_r" -lt "$_TUI_LIST_MAX" ]; do
+        _vi=$((_FS_TOP + _r))
+        if [ "$_vi" -lt "$_FS_VCNT" ]; then
+            if [ "$_vi" -eq "$_FS_CUR" ]; then _fs_render_row "$_vi" 1; else _fs_render_row "$_vi" 0; fi
+            printf '\n'
+        else
+            printf '\033[K\n'
+        fi
+        _r=$((_r + 1))
+    done
+    _tui_p "${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_TUI_DIV_LINE"
+    case "$_FS_TAB" in
+        1) _tui_p "${_TUI_KEY}[Enter/d]${_TUI_RST}대용량TOP20 ${_TUI_KEY}[u]${_TUI_RST}안전언마운트 ${_TUI_KEY}[f]${_TUI_RST}fstab편집 ${_TUI_KEY}[m]${_TUI_RST}mount-a ${_TUI_KEY}[o]${_TUI_RST}탐색기 ${_TUI_KEY}[/]${_TUI_RST}검색 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        2) _tui_p "${_TUI_KEY}[Enter/i]${_TUI_RST}상세/UUID ${_TUI_KEY}[s]${_TUI_RST}SMART건강 ${_TUI_KEY}[b]${_TUI_RST}fstab추가 ${_TUI_KEY}[t]${_TUI_RST}속도측정 ${_TUI_KEY}[w]${_TUI_RST}disksetup ${_TUI_KEY}[/]${_TUI_RST}검색 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        3) _tui_p "${_TUI_KEY}[Enter/i]${_TUI_RST}상세조회 ${_TUI_KEY}[e]${_TUI_RST}LV안전확장 ${_TUI_KEY}[t]${_TUI_RST}fstrim회수 ${_TUI_KEY}[l]${_TUI_RST}[lvm]메뉴 ${_TUI_KEY}[/]${_TUI_RST}검색 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        4) _tui_p "${_TUI_KEY}[a]${_TUI_RST}스왑파일생성 ${_TUI_KEY}[x]${_TUI_RST}스왑해제 ${_TUI_KEY}[s]${_TUI_RST}swappiness변경 ${_TUI_KEY}[u]${_TUI_RST}Loop해제 ${_TUI_KEY}[/]${_TUI_RST}검색 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        5) _tui_p "${_TUI_KEY}[Enter]${_TUI_RST}선택 도구/메뉴 실행  ${_TUI_KEY}[1-5/←→/Tab]${_TUI_RST}탭이동  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+    esac
+    _tui_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_FS_MSG:-}"
+}
+
+_fs_render_delta() {
+    local _old="$1" _new="$2" _row
+    if [ "$_old" -ge "$_FS_TOP" ] && [ "$_old" -lt $((_FS_TOP + _TUI_LIST_MAX)) ]; then
+        _row=$((5 + _old - _FS_TOP))
+        printf '\033[%d;1H' "$_row"; _fs_render_row "$_old" 0
+    fi
+    if [ "$_new" -ge "$_FS_TOP" ] && [ "$_new" -lt $((_FS_TOP + _TUI_LIST_MAX)) ]; then
+        _row=$((5 + _new - _FS_TOP))
+        printf '\033[%d;1H' "$_row"; _fs_render_row "$_new" 1
+    fi
+}
+
+_fs_act_swap_create() {
+    _tui_leave
+    _tui_p "${_TUI_HDR_ACC} ◈ 스왑 파일 생성 마법사 \033[K${_TUI_RST}\n\n"
+    df -h 2>/dev/null | head -n 15
+    printf '\n생성할 스왑 파일 경로 [/swapfile]: '
+    local _sp="" _sz="" _addf=""
+    IFS= read -r _sp </dev/tty; [ -z "$_sp" ] && _sp="/swapfile"
+    if [ -e "$_sp" ]; then
+        _tui_p "${_TUI_ERR}이미 파일이 존재합니다: %s${_TUI_RST}\n" "$_sp"
+        _tui_pause; _tui_enter; return 1
+    fi
+    printf '크기(MB) 입력 [2048]: '
+    IFS= read -r _sz </dev/tty; [ -z "$_sz" ] && _sz="2048"
+    case "$_sz" in ''|*[!0-9]*) echo "숫자만 입력하세요."; _tui_pause; _tui_enter; return 1 ;; esac
+    if _tui_confirm "${_sp} (${_sz}MB) 스왑 파일을 생성하고 즉시 활성화할까요?"; then
+        echo "생성 중..."
+        if command -v fallocate >/dev/null 2>&1; then
+            fallocate -l "${_sz}M" "$_sp" 2>/dev/null || dd if=/dev/zero of="$_sp" bs=1M count="$_sz"
+        else
+            dd if=/dev/zero of="$_sp" bs=1M count="$_sz"
+        fi
+        chmod 600 "$_sp" && mkswap "$_sp" && swapon "$_sp"
+        if _tui_confirm "/etc/fstab 에 영구 등록할까요?"; then
+            cp -a /etc/fstab "/etc/fstab.bak.$(date +%Y%m%d_%H%M%S)" 2>/dev/null
+            printf '%s none swap sw 0 0\n' "$_sp" >> /etc/fstab
+            echo "✔ /etc/fstab 등록 완료"
+        fi
+        swapon -s 2>/dev/null
+        _FS_MSG="✔ 스왑 생성 완료: ${_sp} (${_sz}MB)"
+    fi
+    _tui_pause; _tui_enter
+}
+
+_fs_act_lv_extend() {
+    local _lp="$1" _add="" _fs=""
+    _tui_leave
+    _tui_p "${_TUI_HDR_ACC} ◈ LVM 논리볼륨(LV) 안전 확장: %s \033[K${_TUI_RST}\n\n" "$_lp"
+    vgs 2>/dev/null; echo ""; lvs "$_lp" 2>/dev/null; echo ""
+    printf '추가할 용량 입력 (예: +10G 또는 100%%FREE, 빈 값=취소): '
+    IFS= read -r _add </dev/tty
+    [ -z "$_add" ] && { _tui_enter; return 0; }
+    if _tui_confirm "${_lp} 를 (${_add}) 만큼 확장하고 파일시스템까지 리사이즈할까요?"; then
+        if [ "$_add" = "100%FREE" ] || [ "$_add" = "+100%FREE" ]; then
+            lvextend -l +100%FREE "$_lp"
+        else
+            case "$_add" in +*) ;; *) _add="+${_add}" ;; esac
+            lvextend -L "$_add" "$_lp"
+        fi
+        if [ $? -eq 0 ]; then
+            _fs=$(blkid -o value -s TYPE "$_lp" 2>/dev/null)
+            case "$_fs" in
+                ext2|ext3|ext4) resize2fs "$_lp" ;;
+                xfs)
+                    local _mp=$(findmnt -no TARGET "$_lp" 2>/dev/null)
+                    [ -n "$_mp" ] && xfs_growfs "$_mp" || echo "XFS 마운트 경로 확인 필요"
+                    ;;
+                *) echo "파일시스템($_fs): 필요 시 수동 리사이즈하세요." ;;
+            esac
+            _FS_MSG="✔ LV 확장 완료: ${_lp}"
+        fi
+    fi
+    _tui_pause; _tui_enter
+}
+
+fsms() {
+    _tui_detect_env
+    _FS_TAB=1; _FS_CUR=0; _FS_TOP=0; _FS_SEARCH=""; _FS_MSG="✔ Filesystem & Storage Studio 준비 완료 ([1-5] 탭, ? 도움말)"
+    local _old_trap=$(trap -p INT) _dirty=1 _prev_cur=0 _prev_top=0 _idx _id _meta _m1 _m2 _m3
+    trap '_tui_leave; printf "\n"; return 0' INT
+    _tui_enter
+    _fs_load_summary; _fs_load_tab; _fs_build_view
+
+    while true; do
+        if [ "$_dirty" = "1" ]; then
+            _fs_render_full
+            _dirty=0
+        elif [ "$_prev_top" != "$_FS_TOP" ]; then
+            _fs_render_full
+        elif [ "$_prev_cur" != "$_FS_CUR" ]; then
+            _fs_render_delta "$_prev_cur" "$_FS_CUR"
+        fi
+        _prev_cur="$_FS_CUR"; _prev_top="$_FS_TOP"
+
+        _tui_read_key
+        _idx=""
+        [ "$_FS_VCNT" -gt 0 ] && _idx="${_FS_VIEW[$_FS_CUR]}"
+
+        case "$_TUI_K" in
+            QUIT|q|Q) break ;;
+            ESC)
+                if [ -n "$_FS_SEARCH" ]; then
+                    _FS_SEARCH=""; _FS_CUR=0; _FS_TOP=0; _fs_build_view; _dirty=1; _FS_MSG="✔ 검색 초기화"
+                else
+                    break
+                fi
+                ;;
+            UP|k)   [ "$_FS_CUR" -gt 0 ] && _FS_CUR=$((_FS_CUR - 1)) ;;
+            DOWN|j) [ "$_FS_CUR" -lt $((_FS_VCNT - 1)) ] && _FS_CUR=$((_FS_CUR + 1)) ;;
+            PGUP)   _FS_CUR=$((_FS_CUR - _TUI_LIST_MAX)); [ "$_FS_CUR" -lt 0 ] && _FS_CUR=0 ;;
+            PGDN)   _FS_CUR=$((_FS_CUR + _TUI_LIST_MAX)); [ "$_FS_CUR" -ge "$_FS_VCNT" ] && _FS_CUR=$((_FS_VCNT > 0 ? _FS_VCNT - 1 : 0)) ;;
+            HOME)   _FS_CUR=0 ;;
+            END)    _FS_CUR=$((_FS_VCNT > 0 ? _FS_VCNT - 1 : 0)) ;;
+            RIGHT|TAB) _FS_TAB=$((_FS_TAB % 5 + 1)); _FS_CUR=0; _FS_TOP=0; _fs_load_tab; _fs_build_view; _dirty=1 ;;
+            LEFT)      _FS_TAB=$(( (_FS_TAB + 3) % 5 + 1 )); _FS_CUR=0; _FS_TOP=0; _fs_load_tab; _fs_build_view; _dirty=1 ;;
+            1|2|3|4|5)
+                if [ "$_FS_TAB" != "$_TUI_K" ]; then
+                    _FS_TAB="$_TUI_K"; _FS_CUR=0; _FS_TOP=0; _fs_load_tab; _fs_build_view; _dirty=1
+                fi
+                ;;
+            /)
+                _tui_leave
+                _tui_p '검색어 입력 (빈 값=초기화): '
+                IFS= read -r _FS_SEARCH </dev/tty
+                _FS_CUR=0; _FS_TOP=0; _fs_build_view; _tui_enter; _dirty=1
+                ;;
+            r|R)
+                _tui_detect_env; _fs_load_summary; _fs_load_tab; _fs_build_view; _dirty=1
+                _FS_MSG="✔ 파일시스템·디스크·LVM·Swap 상태 새로고침 완료"
+                ;;
+            \?|h)
+                _tui_leave
+                _tui_p "${_TUI_HDR_ACC} ◈ Filesystem · Disk · LVM · Swap Studio [fsms] 도움말 \033[K${_TUI_RST}\n\n"
+                _tui_p "  ${_TUI_KEY}[공통]${_TUI_RST}  1-5/←→/Tab:탭이동  ↑↓/j/k/PgUp/PgDn:이동  /:검색  r:새로고침  q/ESC:종료\n\n"
+                _tui_p "  ${_TUI_KEY}[1:Mounts&DF]${_TUI_RST}  Enter/d:대용량TOP20(du -x)  u:안전언마운트  f:vi2 /etc/fstab  m:mount -a  o:explorer\n"
+                _tui_p "  ${_TUI_KEY}[2:Disk&SMART]${_TUI_RST} Enter/i:상세/UUID/fdisk  s:SMART건강점검  b:blkid2fstab  t:hdparm속도  w:disksetup\n"
+                _tui_p "  ${_TUI_KEY}[3:LVM&Thin]${_TUI_RST}   Enter/i:VG/LV/PV상세  e:LV안전확장(+resize)  t:fstrim -av  l:[lvm]메뉴\n"
+                _tui_p "  ${_TUI_KEY}[4:Swap&Loop]${_TUI_RST}  a:스왑파일생성마법사  x:선택스왑해제  s:swappiness변경  u:Loop해제\n"
+                _tui_p "  ${_TUI_KEY}[5:AllTools]${_TUI_RST}   Enter:disksetup·dfmonitor·[f]/[lvm]/[swap]/[losetup]/[nfs]/[smb] 실행\n"
+                _tui_pause; _tui_enter; _dirty=1
+                ;;
+            *)
+                [ -z "$_idx" ] && continue
+                _id="${_FS_ID[$_idx]}"; _meta="${_FS_META[$_idx]}"
+                IFS='|' read -r _m1 _m2 _m3 <<EOF
+$_meta
+EOF
+                case "$_FS_TAB" in
+                    1)
+                        case "$_TUI_K" in
+                            ENTER|d|D)
+                                _tui_leave
+                                _tui_p "${_TUI_HDR_ACC} ◈ 대용량 디렉토리 TOP 20: %s \033[K${_TUI_RST}\n" "$_id"
+                                case "$_m2" in
+                                    nfs*|cifs*|fuse*|sshfs*)
+                                        if ! _tui_confirm "네트워크 마운트($_m2)입니다. du 스캔이 오래 걸릴 수 있습니다. 진행할까요?"; then
+                                            _tui_enter; _dirty=1; continue
+                                        fi
+                                        ;;
+                                esac
+                                du -x -h --max-depth=1 "$_id" 2>/dev/null | sort -hr 2>/dev/null | head -n 25 || du -x -k --max-depth=1 "$_id" 2>/dev/null | sort -rn | head -n 25
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            u|U)
+                                _tui_leave
+                                if [ "$_id" = "/" ] || [ "$_id" = "/boot" ] || [ "$_id" = "/usr" ]; then
+                                    _tui_p "${_TUI_ERR}⛔ 핵심 시스템 경로(%s)는 언마운트할 수 없습니다.${_TUI_RST}\n" "$_id"
+                                else
+                                    if _tui_confirm "${_id} 를 언마운트할까요?"; then
+                                        if ! umount "$_id" 2>&1; then
+                                            if _tui_confirm "사용 중입니다. 점유 프로세스를 종료(fuser -km) 후 재시도할까요?"; then
+                                                fuser -km "$_id" 2>/dev/null; sleep 1; umount "$_id"
+                                            fi
+                                        fi
+                                        _fs_load_summary; _fs_load_tab; _fs_build_view
+                                        _FS_MSG="✔ 언마운트 시도 완료: ${_id}"
+                                    fi
+                                fi
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            f|F) _tui_leave; declare -f vi2 >/dev/null 2>&1 && vi2 /etc/fstab || vi /etc/fstab; _tui_enter; _dirty=1 ;;
+                            m|M) _tui_leave; mount -a 2>&1 && echo "✔ mount -a 성공 (오류 없음)"; _fs_load_summary; _fs_load_tab; _fs_build_view; _tui_pause; _tui_enter; _dirty=1 ;;
+                            o|O) _tui_leave; declare -f explorer >/dev/null 2>&1 && explorer "$_id" || ls -la "$_id"; _tui_enter; _dirty=1 ;;
+                        esac
+                        ;;
+                    2)
+                        case "$_TUI_K" in
+                            ENTER|i|I)
+                                _tui_leave
+                                {
+                                    printf '\033[1;36m◈ 디스크/파티션 상세: %s\033[0m\n\n' "$_m2"
+                                    lsblk -f "$_m2" 2>/dev/null
+                                    printf '\n--- blkid ---\n'
+                                    blkid "$_m2" 2>/dev/null
+                                    printf '\n--- fdisk -l ---\n'
+                                    fdisk -l "$_m2" 2>/dev/null
+                                } | less -RX
+                                _tui_enter; _dirty=1
+                                ;;
+                            s|S)
+                                _tui_leave
+                                if command -v smartctl >/dev/null 2>&1; then
+                                    smartctl -H -A "$_m2" 2>&1 | less -RX
+                                else
+                                    echo "smartctl 미설치입니다. (설치: yyay smartmontools)"
+                                    if _tui_confirm "지금 smartmontools 를 설치할까요?"; then
+                                        declare -f yyay >/dev/null 2>&1 && yyay smartmontools
+                                    fi
+                                    _tui_pause
+                                fi
+                                _tui_enter; _dirty=1
+                                ;;
+                            b|B)
+                                _tui_leave
+                                printf '%s 마운트할 디렉토리 입력 (빈 값=취소): ' "$_m2"
+                                local _md=""
+                                IFS= read -r _md </dev/tty
+                                if [ -n "$_md" ]; then
+                                    mkdir -p "$_md"
+                                    if declare -f blkid2fstab >/dev/null 2>&1; then
+                                        blkid2fstab "$_m2" "$_md"
+                                        _FS_MSG="✔ fstab UUID 등록 완료: ${_m2} -> ${_md}"
+                                    fi
+                                fi
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            t|T)
+                                _tui_leave
+                                if command -v hdparm >/dev/null 2>&1; then
+                                    hdparm -t "$_m2" 2>&1
+                                else
+                                    dd if="$_m2" of=/dev/null bs=1M count=256 2>&1
+                                fi
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            w|W) _tui_leave; declare -f disksetup >/dev/null 2>&1 && disksetup; _fs_load_summary; _fs_load_tab; _fs_build_view; _tui_enter; _dirty=1 ;;
+                        esac
+                        ;;
+                    3)
+                        case "$_TUI_K" in
+                            ENTER|i|I)
+                                _tui_leave
+                                {
+                                    case "$_m1" in
+                                        vg) vgdisplay "$_m2" 2>&1 ;;
+                                        lv) lvdisplay "$_m2" 2>&1 ;;
+                                        pv) pvdisplay "$_m2" 2>&1 ;;
+                                        *)  vgs 2>&1; echo ""; lvs 2>&1; echo ""; pvs 2>&1 ;;
+                                    esac
+                                } | less -RX
+                                _tui_enter; _dirty=1
+                                ;;
+                            e|E)
+                                if [ "$_m1" = "lv" ]; then
+                                    _fs_act_lv_extend "$_m2"
+                                    _fs_load_summary; _fs_load_tab; _fs_build_view; _dirty=1
+                                else
+                                    _FS_MSG="⚠ LV 항목을 선택한 뒤 [e] 키를 누르세요"
+                                    _dirty=1
+                                fi
+                                ;;
+                            t|T)
+                                _tui_leave
+                                if _tui_confirm "fstrim -av 를 실행하여 미사용 블록을 회수할까요?"; then
+                                    fstrim -av 2>&1
+                                    _FS_MSG="✔ fstrim -av 완료"
+                                fi
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            l|L) _tui_run_scut "lvm"; _fs_load_summary; _fs_load_tab; _fs_build_view; _dirty=1 ;;
+                        esac
+                        ;;
+                    4)
+                        case "$_TUI_K" in
+                            a|A) _fs_act_swap_create; _fs_load_summary; _fs_load_tab; _fs_build_view; _dirty=1 ;;
+                            x|X)
+                                if [ "$_m1" = "swap" ]; then
+                                    _tui_leave
+                                    if _tui_confirm "스왑(${_m2})을 비활성화(swapoff)할까요?"; then
+                                        swapoff "$_m2" 2>&1
+                                        if [ -f "$_m2" ] && _tui_confirm "스왑 파일(${_m2})까지 삭제할까요?"; then
+                                            rm -f "$_m2"
+                                        fi
+                                        _fs_load_summary; _fs_load_tab; _fs_build_view
+                                        _FS_MSG="✔ 스왑 해제 완료: ${_m2}"
+                                    fi
+                                    _tui_pause; _tui_enter; _dirty=1
+                                fi
+                                ;;
+                            s|S)
+                                _tui_leave
+                                printf '새 vm.swappiness 값 입력 (0~100, 권장 10, 빈 값=취소): '
+                                local _nv=""
+                                IFS= read -r _nv </dev/tty
+                                case "$_nv" in
+                                    ''|*[!0-9]*) ;;
+                                    *) sysctl -w "vm.swappiness=${_nv}" 2>&1; _FS_MSG="✔ vm.swappiness=${_nv} 적용 완료" ;;
+                                esac
+                                _fs_load_tab; _fs_build_view; _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            u|U)
+                                if [ "$_m1" = "loop" ]; then
+                                    _tui_leave
+                                    if _tui_confirm "Loop 디바이스(${_m2})를 해제(losetup -d)할까요?"; then
+                                        losetup -d "$_m2" 2>&1
+                                        _fs_load_tab; _fs_build_view
+                                        _FS_MSG="✔ Loop 해제 완료: ${_m2}"
+                                    fi
+                                    _tui_pause; _tui_enter; _dirty=1
+                                fi
+                                ;;
+                        esac
+                        ;;
+                    5)
+                        if [ "$_TUI_K" = "ENTER" ]; then
+                            case "$_id" in
+                                fn:disksetup) _tui_leave; declare -f disksetup >/dev/null 2>&1 && disksetup; _tui_enter ;;
+                                fn:dfmonitor) _tui_leave; declare -f dfmonitor >/dev/null 2>&1 && dfmonitor; _tui_enter ;;
+                                fn:fstab)     _tui_leave; declare -f vi2 >/dev/null 2>&1 && vi2 /etc/fstab || vi /etc/fstab; _tui_enter ;;
+                                fn:mount_a)   _tui_leave; mount -a 2>&1 && echo "✔ mount -a OK"; _tui_pause; _tui_enter ;;
+                                fn:fstrim)    _tui_leave; fstrim -av 2>&1; _tui_pause; _tui_enter ;;
+                                scut:*)       _tui_run_scut "${_id#scut:}" ;;
+                            esac
+                            _fs_load_summary; _fs_load_tab; _fs_build_view; _dirty=1
+                        fi
+                        ;;
+                esac
+                ;;
+        esac
+        if [ "$_FS_CUR" -lt "$_FS_TOP" ]; then _FS_TOP="$_FS_CUR"
+        elif [ "$_FS_CUR" -ge $((_FS_TOP + _TUI_LIST_MAX)) ]; then _FS_TOP=$((_FS_CUR - _TUI_LIST_MAX + 1)); fi
+    done
+
+    tput cnorm 2>/dev/null; stty sane 2>/dev/null
+    [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+    printf '\n'
+}
+
+# ==============================================================================
+# 통합 SSL 인증서 관리 스튜디오: sslms (SSL Certificate & Renewal Studio)
+# - 5개 탭: [1]Certs&D-Day [2]ACME&Certbot [3]BYUS&Deploy [4]Proxy&DNS01 [5]Diag&Tools
+# - 공통 TUI 코어(_tui_*) 적용, Bash 2.05/3.x+ & EUC-KR/UTF-8 완벽 호환
+# ==============================================================================
+
+_sl_add_row() {
+    _SL_ID[$_SL_TOT]="$1"
+    _SL_C1[$_SL_TOT]="$2"
+    _SL_C2[$_SL_TOT]="$3"
+    _SL_C3[$_SL_TOT]="$4"
+    _SL_ST[$_SL_TOT]="$5"
+    _SL_META[$_SL_TOT]="$6"
+    _SL_TOT=$((_SL_TOT + 1))
+}
+
+_sl_find_acme() {
+    if [ -x /script/acme.sh ]; then echo "/script/acme.sh"
+    elif [ -x /root/.acme.sh/acme.sh ]; then echo "/root/.acme.sh/acme.sh"
+    elif [ -x "$HOME/.acme.sh/acme.sh" ]; then echo "$HOME/.acme.sh/acme.sh"
+    elif command -v acme.sh >/dev/null 2>&1; then command -v acme.sh
+    fi
+}
+
+_sl_cert_dday() {
+    local _f="$1" _end _ep _now
+    _end=$(openssl x509 -enddate -noout -in "$_f" 2>/dev/null | cut -d= -f2)
+    [ -z "$_end" ] && { echo "9999|unknown"; return 1; }
+    _ep=$(date -d "$_end" +%s 2>/dev/null)
+    _now=$(date +%s 2>/dev/null)
+    if [ -n "$_ep" ] && [ -n "$_now" ]; then
+        local _d=$(( (_ep - _now) / 86400 ))
+        local _ymd=$(date -d "$_end" +%Y-%m-%d 2>/dev/null || echo "$_end")
+        printf '%s|%s\n' "$_d" "$_ymd"
+    else
+        printf '9999|%s\n' "$_end"
+    fi
+}
+
+_sl_load_summary() {
+    local _tot=0 _warn=0 _exp=0 _f _dd _d _tools=""
+    local _acme=$(_sl_find_acme)
+    [ -n "$_acme" ] && _tools="${_tools}acme "
+    command -v certbot >/dev/null 2>&1 && _tools="${_tools}certbot "
+    [ -x /script/byus-ssl-host-add ] && _tools="${_tools}BYUS "
+    if command -v openssl >/dev/null 2>&1; then
+        for _f in /etc/letsencrypt/live/*/fullchain.pem /root/.acme.sh/*_ecc/fullchain.cer /root/.acme.sh/*/fullchain.cer /etc/pki/tls/*/fullchain.cer /etc/pki/tls/*/cert.pem /etc/ssl/byus/*.crt; do
+            [ -f "$_f" ] || continue
+            _tot=$((_tot + 1))
+            _dd=$(_sl_cert_dday "$_f")
+            _d="${_dd%%|*}"
+            case "$_d" in -*[0-9]*|[0-9]*)
+                if [ "$_d" -lt 0 ]; then _exp=$((_exp + 1))
+                elif [ "$_d" -le 30 ]; then _warn=$((_warn + 1))
+                fi
+                ;;
+            esac
+        done
+    fi
+    _SL_SUM="Certs:${_tot}  Warn(<=30d):${_warn}  Exp:${_exp}  Tools:${_tools:-openssl}"
+}
+
+_sl_load_tab() {
+    _SL_ID=(); _SL_C1=(); _SL_C2=(); _SL_C3=(); _SL_ST=(); _SL_META=()
+    _SL_TOT=0
+    local _tmp="/tmp/.go_sl_$$" _f _dom _dd _d _ymd _iss _st _acme _line
+    rm -f "$_tmp" "${_tmp}.s" 2>/dev/null
+    _acme=$(_sl_find_acme)
+
+    case "$_SL_TAB" in
+        1) # Local SSL Certificates & D-Day (Sorted by D-Day asc)
+            if command -v openssl >/dev/null 2>&1; then
+                for _f in /etc/letsencrypt/live/*/fullchain.pem /root/.acme.sh/*_ecc/fullchain.cer /root/.acme.sh/*/fullchain.cer /etc/pki/tls/*/fullchain.cer /etc/pki/tls/*/ssl.crt /etc/ssl/byus/*.crt; do
+                    [ -f "$_f" ] || continue
+                    _dom=$(openssl x509 -subject -noout -in "$_f" 2>/dev/null | sed -n 's/.*CN[ ]*=[ ]*\([^,/]*\).*/\1/p' | head -n 1)
+                    [ -z "$_dom" ] && _dom=$(basename "$(dirname "$_f")")
+                    _dd=$(_sl_cert_dday "$_f")
+                    _d="${_dd%%|*}"; _ymd="${_dd#*|}"
+                    _iss=$(openssl x509 -issuer -noout -in "$_f" 2>/dev/null | sed -n 's/.*O[ ]*=[ ]*\([^,/]*\).*/\1/p' | head -n 1)
+                    [ -z "$_iss" ] && _iss="SSL"
+                    printf '%s\t%s\t%s\t%s\t%s\n' "$_d" "$_dom" "$_ymd" "$_iss" "$_f" >>"$_tmp"
+                done
+                if [ -s "$_tmp" ]; then
+                    sort -t $'\t' -k1,1n "$_tmp" >"${_tmp}.s"
+                    while IFS=$'\t' read -r _d _dom _ymd _iss _f; do
+                        _st="ok"
+                        local _dlbl="D-${_d} (${_ymd})"
+                        case "$_d" in
+                            9999) _st="dim"; _dlbl="만료:${_ymd}" ;;
+                            -*)   _st="err"; _dlbl="만료지남(${_d}d) ${_ymd}" ;;
+                            *)
+                                if [ "$_d" -le 7 ]; then _st="err"
+                                elif [ "$_d" -le 30 ]; then _st="warn"
+                                fi
+                                ;;
+                        esac
+                        _sl_add_row "$_f" "$_dom" "$_dlbl" "[${_iss}] ${_f}" "$_st" "cert|${_dom}|${_f}"
+                    done < "${_tmp}.s"
+                fi
+            fi
+            if [ "$_SL_TOT" -eq 0 ]; then
+                _sl_add_row "none" "(로컬 인증서 없음)" "-" "[5]Diag&Tools 또는 [2]ACME/Certbot 에서 발급 가능" "dim" "none||"
+            fi
+            ;;
+
+        2) # ACME.sh & Certbot
+            if [ -n "$_acme" ]; then
+                "$_acme" --list 2>/dev/null | awk 'NR>1 && $1!="" {printf "%s\t%s\t%s\n",$1,$4,$5}' >"$_tmp"
+                while IFS=$'\t' read -r _dom _cr _rn; do
+                    [ -z "$_dom" ] && continue
+                    _sl_add_row "acme:${_dom}" "[ACME] ${_dom}" "갱신:${_rn:-auto}" "생성:${_cr:--} ([Enter]상세 [U]일괄갱신)" "ok" "acme|${_dom}|${_acme}"
+                done < "$_tmp"
+            fi
+            if command -v certbot >/dev/null 2>&1; then
+                certbot certificates 2>/dev/null | awk '
+                    /Certificate Name:/ {name=$3}
+                    /Domains:/ {sub(/.*Domains:[ ]*/,""); dom=$0}
+                    /Expiry Date:/ {sub(/.*Expiry Date:[ ]*/,""); exp=$0; printf "%s\t%s\t%s\n", name, dom, exp}
+                ' >"$_tmp"
+                while IFS=$'\t' read -r _nm _dom _ex; do
+                    [ -z "$_nm" ] && continue
+                    _sl_add_row "cb:${_nm}" "[Certbot] ${_nm}" "${_ex:0:22}" "도메인: ${_dom}" "info" "certbot|${_nm}|${_dom}"
+                done < "$_tmp"
+            fi
+            crontab -l 2>/dev/null | grep -iE 'acme|certbot|ssl' >"$_tmp"
+            while IFS= read -r _line; do
+                [ -z "$_line" ] && continue
+                _sl_add_row "cron:ssl" "[CRON] 자동갱신 등록" "ACTIVE" "$_line" "dim" "cron||"
+            done < "$_tmp"
+            if [ "$_SL_TOT" -eq 0 ]; then
+                _sl_add_row "none" "(acme.sh / certbot 등록 항목 없음)" "-" "[a]Certbot 메뉴 또는 [m]acme.sh 메뉴로 설치·발급" "dim" "none||"
+            fi
+            ;;
+
+        3) # BYUS One-Stop & Wildcard & Deploy Scripts
+            [ -x /script/byus-ssl-dashboard ] && _sl_add_row "byus:dash" "[BYUS] SSL 통합 대시보드" "INSTALLED" "/script/byus-ssl-dashboard 실행 (KST·D-Day·프록시)" "ok" "cmd|/script/byus-ssl-dashboard|"
+            [ -x /script/byus-ssl-host-add ] && _sl_add_row "byus:add" "[BYUS] 원스톱 SSL 발급기" "INSTALLED" "/script/byus-ssl-host-add 대화형/메뉴 실행" "info" "scut|ssl_byus|"
+            [ -x /script/byus-wildcard-deploy ] && _sl_add_row "byus:wc" "[BYUS] *.byus.net 전서버 배포" "INSTALLED" "/script/byus-wildcard-deploy 실행" "warn" "cmd|/script/byus-wildcard-deploy|"
+            for _f in /script/deploy-*-ssl; do
+                [ -x "$_f" ] || continue
+                local _bn=$(basename "$_f")
+                _sl_add_row "deploy:${_f}" "[DEPLOY] ${_bn}" "EXECUTABLE" "Enter: 개별 계정 SSL SCP 배포 실행" "ok" "cmd|${_f}|"
+            done
+            _sl_add_row "scut:ssl_byus"    "[메뉴] BYUS 방식1: 원스톱 발급" "[ssl_byus]" "star·psy·tom 무료인증서 + acme + 443" "dim" "scut|ssl_byus|"
+            _sl_add_row "scut:ssl_byus_wc" "[메뉴] BYUS 와일드카드 적용" "[ssl_byus_wc]" "*.byus.net 공통인증서 적용 (id.byus.net)" "dim" "scut|ssl_byus_wc|"
+            _sl_add_row "scut:ssl_zip"     "[메뉴] 유료/외부 SSL(.zip) 수동설치" "[ssl_zip]" "Apache 2.2 상용 인증서 설치 가이드" "dim" "scut|ssl_zip|"
+            ;;
+
+        4) # Reverse Proxy & DNS-01
+            for _f in /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/*; do
+                [ -f "$_f" ] || continue
+                if grep -qiE 'ssl_certificate|listen[ ]+443' "$_f" 2>/dev/null; then
+                    local _sn=$(awk '/server_name/{gsub(/;/,""); print $2; exit}' "$_f" 2>/dev/null)
+                    _sl_add_row "ngx:${_f}" "[NGINX] ${_sn:-$(basename "$_f")}" "HTTPS/443" "${_f} ([Enter]vi2 편집 [t]문법검사)" "ok" "file|${_f}|nginx"
+                fi
+            done
+            _sl_add_row "scut:ssl_proxy"  "[방식3] BYUS 역방향 프록시 SSL" "[ssl_proxy]" "blue Nginx + acme.sh 역방향 프록시 구성" "info" "scut|ssl_proxy|"
+            _sl_add_row "scut:sslw"       "[방식5] 로컬 DNS-01 와일드카드" "[sslw]" "BIND 네임서버 자동 *.domain 발급·갱신" "info" "scut|sslw|"
+            _sl_add_row "scut:sslwr"      "[방식6] 원격 DNS-01 와일드카드" "[sslwr]" "SSHFS + Certbot 원격 *.domain 발급" "info" "scut|sslwr|"
+            _sl_add_row "scut:ssl_manual" "[방식7] 수동 DNS-01 TXT 챌린지" "[ssl_manual]" "외부 DNS 등록사 TXT 레코드 수동 발급" "info" "scut|ssl_manual|"
+            _sl_add_row "scut:fp"         "[비상] 응급 프록시 전환/동기화" "[fp]" "프록시 장애 시 긴급 전환 메뉴" "warn" "scut|fp|"
+            ;;
+
+        5) # Diagnostics & All [ssl*] Menus
+            _sl_add_row "fn:live_check"  "실시간 443 도메인 종합 진단 (DNS+체인+D-Day+리다이렉트)" "[원스톱진단]" "도메인 입력 → 실제 443 인증서·체인·HTTP 리다이렉트 점검" "ok" ""
+            _sl_add_row "fn:ssl_dash"    "BYUS SSL 통합 대시보드 (ssl_dashboard)" "[대시보드]" "인증서(KST·D-Day) + 프록시 + 와일드카드 일괄 점검" "ok" ""
+            _sl_add_row "fn:acme_list"   "ACME 전체 도메인 KST 목록 (ssl_acme_list)" "[목록조회]" "acme.sh 등록 도메인 최신 생성순 KST 정렬 조회" "info" ""
+            _sl_add_row "fn:whois"       "도메인 WHOIS 등록정보 / 만료일 조회" "[WHOIS]" "도메인 입력 → ssl_whois 실행" "info" ""
+            _sl_add_row "fn:webtest"     "웹서버 설정 문법 점검 (nginx -t / httpd -t)" "[문법검사]" "SSL 적용 후 재시작 전 안전 검증" "warn" ""
+            _sl_add_row "scut:ssl"       "[ssl] SSL 인증서 통합 센터 (전체 메뉴)" "[go.env]" "기존 [ssl] 통합 메뉴 열기" "dim" ""
+            _sl_add_row "scut:ssl_alma"  "[ssl_alma] 일반 도메인 Certbot 발급" "[go.env]" "Let's Encrypt Certbot Webroot/Apache/Nginx" "dim" ""
+            _sl_add_row "scut:ssl_acme"  "[ssl_acme] 일반 도메인 acme.sh 발급" "[go.env]" "acme.sh 설치·발급·웹서버 적용" "dim" ""
+            _sl_add_row "scut:ssl_diag"  "[ssl_diag] SSL 진단·트러블슈팅·보안점검" "[go.env]" "체인·포트·CBandLimit·유료태그 점검" "dim" ""
+            _sl_add_row "scut:ssl_off"   "[ssl_off] SSL 설정 해제·제거·과금원복" "[go.env]" "SSL 가상호스트 철거 및 인증서 정리" "dim" ""
+            ;;
+    esac
+    rm -f "$_tmp" "${_tmp}.s" 2>/dev/null
+}
+
+_sl_build_view() {
+    _SL_VIEW=(); _SL_VCNT=0
+    local _i=0 _q _hay
+    _q=$(printf '%s' "$_SL_SEARCH" | tr '[:upper:]' '[:lower:]')
+    while [ "$_i" -lt "$_SL_TOT" ]; do
+        if [ -z "$_q" ]; then
+            _SL_VIEW[$_SL_VCNT]="$_i"; _SL_VCNT=$((_SL_VCNT + 1))
+        else
+            _hay=$(printf '%s %s %s' "${_SL_C1[$_i]}" "${_SL_C2[$_i]}" "${_SL_C3[$_i]}" | tr '[:upper:]' '[:lower:]')
+            case "$_hay" in *"$_q"*) _SL_VIEW[$_SL_VCNT]="$_i"; _SL_VCNT=$((_SL_VCNT + 1)) ;; esac
+        fi
+        _i=$((_i + 1))
+    done
+    [ "$_SL_CUR" -ge "$_SL_VCNT" ] && _SL_CUR=$((_SL_VCNT > 0 ? _SL_VCNT - 1 : 0))
+    [ "$_SL_CUR" -lt 0 ] && _SL_CUR=0
+    if [ "$_SL_CUR" -lt "$_SL_TOP" ]; then _SL_TOP="$_SL_CUR"
+    elif [ "$_SL_CUR" -ge $((_SL_TOP + _TUI_LIST_MAX)) ]; then _SL_TOP=$((_SL_CUR - _TUI_LIST_MAX + 1)); fi
+    [ "$_SL_TOP" -lt 0 ] && _SL_TOP=0
+}
+
+_sl_render_row() {
+    local _vidx="$1" _sel="$2" _idx="${_SL_VIEW[$1]}"
+    local _c1 _c2 _c3 _st="${_SL_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 58))
+    [ "$_w3" -lt 18 ] && _w3=18
+    _tui_fit "${_SL_C1[$_idx]}" 30; _c1="$_TUI_FIT_OUT"
+    _tui_fit "${_SL_C2[$_idx]}" 22; _c2="$_TUI_FIT_OUT"
+    _tui_fit "${_SL_C3[$_idx]}" "$_w3"; _c3="$_TUI_FIT_OUT"
+    case "$_st" in
+        err)  _sc="$_TUI_ERR" ;;
+        warn) _sc="$_TUI_WARN" ;;
+        info) _sc="$_TUI_INFO" ;;
+        dim)  _sc="$_TUI_DIM" ;;
+    esac
+    if [ "$_sel" = "1" ]; then
+        _tui_p "${_TUI_SEL_BG} > %s  %s  %s\033[K${_TUI_RST}" "$_c1" "$_c2" "$_c3"
+    else
+        _tui_p "   \033[1;37m%s\033[0m  ${_sc}%s${_TUI_RST}  ${_TUI_DIM}%s${_TUI_RST}\033[K" "$_c1" "$_c2" "$_c3"
+    fi
+}
+
+_sl_render_full() {
+    printf '\033[H'
+    _tui_p "${_TUI_HDR_ACC} ◈ SSL Certificate & Renewal Studio [sslms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}%s\033[K${_TUI_RST}\n" "$_TUI_HOST" "$_SL_SUM"
+    _tui_render_tabs "$_SL_TAB" "Certs&D-Day" "ACME&Certbot" "BYUS&Deploy" "Proxy&DNS01" "Diag&Tools"
+    if [ -n "$_SL_SEARCH" ]; then
+        _tui_p "${_TUI_DIV}───${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_SL_SEARCH" "$_SL_VCNT" "${_TUI_DIV_LINE:0:40}"
+    else
+        _tui_p "${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_TUI_DIV_LINE"
+    fi
+    case "$_SL_TAB" in
+        1) _tui_p "${_TUI_COL_HDR}   %-30s  %-22s  %s${_TUI_RST}\033[K\n" "DOMAIN (CN)" "D-DAY / EXPIRY" "ISSUER / CERT FILE" ;;
+        2) _tui_p "${_TUI_COL_HDR}   %-30s  %-22s  %s${_TUI_RST}\033[K\n" "ACME / CERTBOT / CRON" "RENEW / EXPIRY" "DETAILS" ;;
+        3) _tui_p "${_TUI_COL_HDR}   %-30s  %-22s  %s${_TUI_RST}\033[K\n" "BYUS SSL / DEPLOY SCRIPT" "STATUS" "ACTION / PATH" ;;
+        4) _tui_p "${_TUI_COL_HDR}   %-30s  %-22s  %s${_TUI_RST}\033[K\n" "PROXY VHOST / METHOD" "MODE" "CONFIG / GUIDE" ;;
+        5) _tui_p "${_TUI_COL_HDR}   %-30s  %-22s  %s${_TUI_RST}\033[K\n" "DIAGNOSTIC / SSL MENU" "TYPE" "DESCRIPTION" ;;
+    esac
+    local _r=0 _vi
+    while [ "$_r" -lt "$_TUI_LIST_MAX" ]; do
+        _vi=$((_SL_TOP + _r))
+        if [ "$_vi" -lt "$_SL_VCNT" ]; then
+            if [ "$_vi" -eq "$_SL_CUR" ]; then _sl_render_row "$_vi" 1; else _sl_render_row "$_vi" 0; fi
+            printf '\n'
+        else
+            printf '\033[K\n'
+        fi
+        _r=$((_r + 1))
+    done
+    _tui_p "${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_TUI_DIV_LINE"
+    case "$_SL_TAB" in
+        1) _tui_p "${_TUI_KEY}[Enter/i]${_TUI_RST}인증서상세 ${_TUI_KEY}[c]${_TUI_RST}443라이브체인 ${_TUI_KEY}[w]${_TUI_RST}WHOIS ${_TUI_KEY}[o]${_TUI_RST}폴더열기 ${_TUI_KEY}[/]${_TUI_RST}검색 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        2) _tui_p "${_TUI_KEY}[Enter/i]${_TUI_RST}상세조회 ${_TUI_KEY}[R]${_TUI_RST}갱신Dry-Run ${_TUI_KEY}[U]${_TUI_RST}일괄갱신 ${_TUI_KEY}[a]${_TUI_RST}Certbot메뉴 ${_TUI_KEY}[m]${_TUI_RST}acme메뉴 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        3) _tui_p "${_TUI_KEY}[Enter]${_TUI_RST}선택항목실행 ${_TUI_KEY}[d]${_TUI_RST}SSL대시보드 ${_TUI_KEY}[w]${_TUI_RST}와일드카드배포 ${_TUI_KEY}[A]${_TUI_RST}전체SCP배포 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        4) _tui_p "${_TUI_KEY}[Enter]${_TUI_RST}편집/메뉴진입 ${_TUI_KEY}[t]${_TUI_RST}nginx/httpd문법검사 ${_TUI_KEY}[/]${_TUI_RST}검색 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        5) _tui_p "${_TUI_KEY}[Enter]${_TUI_RST}진단/메뉴 실행  ${_TUI_KEY}[1-5/←→/Tab]${_TUI_RST}탭이동  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+    esac
+    _tui_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_SL_MSG:-}"
+}
+
+_sl_render_delta() {
+    local _old="$1" _new="$2" _row
+    if [ "$_old" -ge "$_SL_TOP" ] && [ "$_old" -lt $((_SL_TOP + _TUI_LIST_MAX)) ]; then
+        _row=$((5 + _old - _SL_TOP))
+        printf '\033[%d;1H' "$_row"; _sl_render_row "$_old" 0
+    fi
+    if [ "$_new" -ge "$_SL_TOP" ] && [ "$_new" -lt $((_SL_TOP + _TUI_LIST_MAX)) ]; then
+        _row=$((5 + _new - _SL_TOP))
+        printf '\033[%d;1H' "$_row"; _sl_render_row "$_new" 1
+    fi
+}
+
+_sl_act_live_check() {
+    local _dom="$1"
+    _tui_leave
+    if [ -z "$_dom" ]; then
+        printf '진단할 도메인 입력 (예: byus.net): '
+        IFS= read -r _dom </dev/tty
+    fi
+    _dom="${_dom#\*.}"
+    [ -z "$_dom" ] && { _tui_enter; return 0; }
+    {
+        printf '\033[1;36m◈ 실시간 443 SSL 종합 진단: %s\033[0m\n\n' "$_dom"
+        printf '\033[1;33m[1] DNS A 레코드\033[0m\n'
+        if command -v dig >/dev/null 2>&1; then dig +short A "$_dom" 2>/dev/null
+        elif command -v host >/dev/null 2>&1; then host "$_dom" 2>/dev/null
+        else getent hosts "$_dom" 2>/dev/null
+        fi
+        printf '\n\033[1;33m[2] 443 라이브 인증서 정보\033[0m\n'
+        echo | openssl s_client -servername "$_dom" -connect "${_dom}:443" 2>/dev/null | openssl x509 -noout -subject -issuer -dates -ext subjectAltName 2>&1
+        printf '\n\033[1;33m[3] HTTP -> HTTPS 응답 헤더 (curl -I)\033[0m\n'
+        if command -v curl >/dev/null 2>&1; then
+            curl -sSIL --max-time 6 "http://${_dom}" 2>&1 | grep -iE '^(HTTP/|location:|server:)'
+        fi
+    } | less -RX
+    _tui_enter
+}
+
+sslms() {
+    _tui_detect_env
+    _SL_TAB=1; _SL_CUR=0; _SL_TOP=0; _SL_SEARCH=""; _SL_MSG="✔ SSL Certificate & Renewal Studio 준비 완료 ([1-5] 탭, ? 도움말)"
+    local _old_trap=$(trap -p INT) _dirty=1 _prev_cur=0 _prev_top=0 _idx _id _meta _m1 _m2 _m3 _acme
+    trap '_tui_leave; printf "\n"; return 0' INT
+    _tui_enter
+    _sl_load_summary; _sl_load_tab; _sl_build_view
+
+    while true; do
+        if [ "$_dirty" = "1" ]; then
+            _sl_render_full; _dirty=0
+        elif [ "$_prev_top" != "$_SL_TOP" ]; then
+            _sl_render_full
+        elif [ "$_prev_cur" != "$_SL_CUR" ]; then
+            _sl_render_delta "$_prev_cur" "$_SL_CUR"
+        fi
+        _prev_cur="$_SL_CUR"; _prev_top="$_SL_TOP"
+
+        _tui_read_key
+        _idx=""
+        [ "$_SL_VCNT" -gt 0 ] && _idx="${_SL_VIEW[$_SL_CUR]}"
+
+        case "$_TUI_K" in
+            QUIT|q|Q) break ;;
+            ESC)
+                if [ -n "$_SL_SEARCH" ]; then
+                    _SL_SEARCH=""; _SL_CUR=0; _SL_TOP=0; _sl_build_view; _dirty=1; _SL_MSG="✔ 검색 초기화"
+                else
+                    break
+                fi
+                ;;
+            UP|k)   [ "$_SL_CUR" -gt 0 ] && _SL_CUR=$((_SL_CUR - 1)) ;;
+            DOWN|j) [ "$_SL_CUR" -lt $((_SL_VCNT - 1)) ] && _SL_CUR=$((_SL_CUR + 1)) ;;
+            PGUP)   _SL_CUR=$((_SL_CUR - _TUI_LIST_MAX)); [ "$_SL_CUR" -lt 0 ] && _SL_CUR=0 ;;
+            PGDN)   _SL_CUR=$((_SL_CUR + _TUI_LIST_MAX)); [ "$_SL_CUR" -ge "$_SL_VCNT" ] && _SL_CUR=$((_SL_VCNT > 0 ? _SL_VCNT - 1 : 0)) ;;
+            HOME)   _SL_CUR=0 ;;
+            END)    _SL_CUR=$((_SL_VCNT > 0 ? _SL_VCNT - 1 : 0)) ;;
+            RIGHT|TAB) _SL_TAB=$((_SL_TAB % 5 + 1)); _SL_CUR=0; _SL_TOP=0; _sl_load_tab; _sl_build_view; _dirty=1 ;;
+            LEFT)      _SL_TAB=$(( (_SL_TAB + 3) % 5 + 1 )); _SL_CUR=0; _SL_TOP=0; _sl_load_tab; _sl_build_view; _dirty=1 ;;
+            1|2|3|4|5)
+                if [ "$_SL_TAB" != "$_TUI_K" ]; then
+                    _SL_TAB="$_TUI_K"; _SL_CUR=0; _SL_TOP=0; _sl_load_tab; _sl_build_view; _dirty=1
+                fi
+                ;;
+            /)
+                _tui_leave
+                _tui_p '검색어 입력 (빈 값=초기화): '
+                IFS= read -r _SL_SEARCH </dev/tty
+                _SL_CUR=0; _SL_TOP=0; _sl_build_view; _tui_enter; _dirty=1
+                ;;
+            r|R)
+                if [ "$_SL_TAB" = "2" ] && [ "$_TUI_K" = "R" ]; then
+                    _tui_leave
+                    echo "=== Certbot / ACME Dry-Run 갱신 테스트 ==="
+                    command -v certbot >/dev/null 2>&1 && certbot renew --dry-run 2>&1
+                    _acme=$(_sl_find_acme)
+                    [ -n "$_acme" ] && "$_acme" --list 2>&1
+                    _tui_pause; _tui_enter; _dirty=1
+                else
+                    _tui_detect_env; _sl_load_summary; _sl_load_tab; _sl_build_view; _dirty=1
+                    _SL_MSG="✔ SSL 인증서·ACME·프록시 현황 새로고침 완료"
+                fi
+                ;;
+            \?|h)
+                _tui_leave
+                _tui_p "${_TUI_HDR_ACC} ◈ SSL Certificate & Renewal Studio [sslms] 도움말 \033[K${_TUI_RST}\n\n"
+                _tui_p "  ${_TUI_KEY}[공통]${_TUI_RST}  1-5/←→/Tab:탭이동  ↑↓/j/k:이동  /:검색  r:새로고침  q/ESC:종료\n\n"
+                _tui_p "  ${_TUI_KEY}[1:Certs&D-Day]${_TUI_RST} Enter/i:인증서상세  c:443라이브체인진단  w:WHOIS  o:폴더열기\n"
+                _tui_p "  ${_TUI_KEY}[2:ACME&Certbot]${_TUI_RST} Enter/i:상세  R:Dry-Run  U:일괄갱신  a:[ssl_alma]  m:[ssl_acme]\n"
+                _tui_p "  ${_TUI_KEY}[3:BYUS&Deploy]${_TUI_RST}  Enter:선택배포/메뉴  d:SSL대시보드  w:와일드카드배포  A:전체SCP배포\n"
+                _tui_p "  ${_TUI_KEY}[4:Proxy&DNS01]${_TUI_RST}  Enter:Nginx편집/메뉴  t:nginx/httpd 문법검사\n"
+                _tui_p "  ${_TUI_KEY}[5:Diag&Tools]${_TUI_RST}   Enter:실시간443진단·대시보드·[ssl*] 전체 12개 메뉴 실행\n"
+                _tui_pause; _tui_enter; _dirty=1
+                ;;
+            *)
+                [ -z "$_idx" ] && continue
+                _id="${_SL_ID[$_idx]}"; _meta="${_SL_META[$_idx]}"
+                IFS='|' read -r _m1 _m2 _m3 <<EOF
+$_meta
+EOF
+                case "$_SL_TAB" in
+                    1)
+                        case "$_TUI_K" in
+                            ENTER|i|I)
+                                if [ "$_m1" = "cert" ]; then
+                                    _tui_leave
+                                    {
+                                        printf '\033[1;36m◈ SSL 인증서 상세: %s (%s)\033[0m\n\n' "$_m2" "$_m3"
+                                        openssl x509 -in "$_m3" -noout -subject -issuer -dates -serial -ext subjectAltName 2>&1
+                                    } | less -RX
+                                    _tui_enter; _dirty=1
+                                fi
+                                ;;
+                            c|C) _sl_act_live_check "$_m2"; _dirty=1 ;;
+                            w|W)
+                                _tui_leave
+                                local _wd="${_m2#\*.}"
+                                declare -f ssl_whois >/dev/null 2>&1 && ssl_whois "$_wd" || whois "$_wd" 2>&1 | head -n 40
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            o|O)
+                                if [ "$_m1" = "cert" ]; then
+                                    _tui_leave
+                                    local _dir=$(dirname "$_m3")
+                                    declare -f explorer >/dev/null 2>&1 && explorer "$_dir" || ls -la "$_dir"
+                                    _tui_enter; _dirty=1
+                                fi
+                                ;;
+                        esac
+                        ;;
+                    2)
+                        case "$_TUI_K" in
+                            ENTER|i|I)
+                                _tui_leave
+                                if [ "$_m1" = "acme" ]; then
+                                    "$_m3" --info -d "$_m2" 2>&1 | less -RX
+                                elif [ "$_m1" = "certbot" ]; then
+                                    certbot certificates --cert-name "$_m2" 2>&1 | less -RX
+                                fi
+                                _tui_enter; _dirty=1
+                                ;;
+                            U)
+                                _tui_leave
+                                if _tui_confirm "ACME / Certbot 인증서 일괄 갱신을 실행할까요?"; then
+                                    _acme=$(_sl_find_acme)
+                                    [ -n "$_acme" ] && "$_acme" --cron 2>&1
+                                    command -v certbot >/dev/null 2>&1 && certbot renew 2>&1
+                                    _sl_load_summary; _sl_load_tab; _sl_build_view
+                                    _SL_MSG="✔ 일괄 갱신 실행 완료"
+                                fi
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            a|A) _tui_run_scut "ssl_alma"; _sl_load_summary; _sl_load_tab; _sl_build_view; _dirty=1 ;;
+                            m|M) _tui_run_scut "ssl_acme"; _sl_load_summary; _sl_load_tab; _sl_build_view; _dirty=1 ;;
+                        esac
+                        ;;
+                    3)
+                        case "$_TUI_K" in
+                            ENTER)
+                                if [ "$_m1" = "cmd" ]; then
+                                    _tui_leave
+                                    if _tui_confirm "${_m2} 를 실행할까요?"; then
+                                        "$_m2" 2>&1
+                                        _SL_MSG="✔ 실행 완료: ${_m2}"
+                                    fi
+                                    _tui_pause; _tui_enter; _dirty=1
+                                elif [ "$_m1" = "scut" ]; then
+                                    _tui_run_scut "$_m2"; _sl_load_summary; _sl_load_tab; _sl_build_view; _dirty=1
+                                fi
+                                ;;
+                            d|D)
+                                _tui_leave
+                                if declare -f ssl_dashboard >/dev/null 2>&1; then ssl_dashboard
+                                elif [ -x /script/byus-ssl-dashboard ]; then /script/byus-ssl-dashboard
+                                else echo "byus-ssl-dashboard 미설치"; fi
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            w|W)
+                                _tui_leave
+                                if [ -x /script/byus-wildcard-deploy ] && _tui_confirm "*.byus.net 와일드카드 인증서를 전서버 배포할까요?"; then
+                                    /script/byus-wildcard-deploy 2>&1
+                                    _SL_MSG="✔ *.byus.net 전서버 배포 완료"
+                                else
+                                    echo "/script/byus-wildcard-deploy 없음 또는 취소"
+                                fi
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            A)
+                                _tui_leave
+                                if _tui_confirm "/script/deploy-*-ssl 스크립트를 전부 실행할까요?"; then
+                                    local _ds
+                                    for _ds in /script/deploy-*-ssl; do
+                                        [ -x "$_ds" ] && { echo "=== $_ds ==="; "$_ds"; }
+                                    done
+                                    _SL_MSG="✔ 전체 deploy-*-ssl 실행 완료"
+                                fi
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                        esac
+                        ;;
+                    4)
+                        case "$_TUI_K" in
+                            ENTER)
+                                if [ "$_m1" = "file" ]; then
+                                    _tui_leave; declare -f vi2 >/dev/null 2>&1 && vi2 "$_m2" || vi "$_m2"; _tui_enter; _dirty=1
+                                elif [ "$_m1" = "scut" ]; then
+                                    _tui_run_scut "$_m2"; _sl_load_summary; _sl_load_tab; _sl_build_view; _dirty=1
+                                fi
+                                ;;
+                            t|T)
+                                _tui_leave
+                                command -v nginx >/dev/null 2>&1 && { echo "=== nginx -t ==="; nginx -t 2>&1; }
+                                command -v httpd >/dev/null 2>&1 && { echo "=== httpd -t ==="; httpd -t 2>&1; }
+                                command -v apache2ctl >/dev/null 2>&1 && { echo "=== apache2ctl -t ==="; apache2ctl -t 2>&1; }
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                        esac
+                        ;;
+                    5)
+                        if [ "$_TUI_K" = "ENTER" ]; then
+                            case "$_id" in
+                                fn:live_check) _sl_act_live_check "" ;;
+                                fn:ssl_dash)
+                                    _tui_leave
+                                    declare -f ssl_dashboard >/dev/null 2>&1 && ssl_dashboard || echo "ssl_dashboard 없음"
+                                    _tui_pause; _tui_enter
+                                    ;;
+                                fn:acme_list)
+                                    _tui_leave
+                                    declare -f ssl_acme_list >/dev/null 2>&1 && ssl_acme_list || echo "ssl_acme_list 없음"
+                                    _tui_pause; _tui_enter
+                                    ;;
+                                fn:whois)
+                                    _tui_leave
+                                    local _wd=""
+                                    printf 'WHOIS 조회 도메인 입력: '
+                                    IFS= read -r _wd </dev/tty
+                                    [ -n "$_wd" ] && { declare -f ssl_whois >/dev/null 2>&1 && ssl_whois "$_wd" || whois "$_wd"; }
+                                    _tui_pause; _tui_enter
+                                    ;;
+                                fn:webtest)
+                                    _tui_leave
+                                    command -v nginx >/dev/null 2>&1 && nginx -t 2>&1
+                                    command -v httpd >/dev/null 2>&1 && httpd -t 2>&1
+                                    command -v apache2ctl >/dev/null 2>&1 && apache2ctl -t 2>&1
+                                    _tui_pause; _tui_enter
+                                    ;;
+                                scut:*) _tui_run_scut "${_id#scut:}" ;;
+                            esac
+                            _sl_load_summary; _sl_load_tab; _sl_build_view; _dirty=1
+                        fi
+                        ;;
+                esac
+                ;;
+        esac
+        if [ "$_SL_CUR" -lt "$_SL_TOP" ]; then _SL_TOP="$_SL_CUR"
+        elif [ "$_SL_CUR" -ge $((_SL_TOP + _TUI_LIST_MAX)) ]; then _SL_TOP=$((_SL_CUR - _TUI_LIST_MAX + 1)); fi
+    done
+
+    tput cnorm 2>/dev/null; stty sane 2>/dev/null
+    [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+    printf '\n'
+}
+
+# ==============================================================================
+# 통합 프로세스·시스템리소스·크론 스튜디오: prms (Process, Resource & Cron Studio)
+# - 5개 탭: [1]TopProcess [2]SysOverview [3]Cron&Timers [4]Login&Ports [5]AllTools
+# - 공통 TUI 코어(_tui_*) 적용, Bash 2.05/3.x+ & EUC-KR/UTF-8 완벽 호환
+# ==============================================================================
+
+_pr_add_row() {
+    _PR_ID[$_PR_TOT]="$1"
+    _PR_C1[$_PR_TOT]="$2"
+    _PR_C2[$_PR_TOT]="$3"
+    _PR_C3[$_PR_TOT]="$4"
+    _PR_ST[$_PR_TOT]="$5"
+    _PR_META[$_PR_TOT]="$6"
+    _PR_TOT=$((_PR_TOT + 1))
+}
+
+_pr_load_summary() {
+    local _ld _ncpu _mem _ptot _dz
+    _ld=$(awk '{print $1"/"$2}' /proc/loadavg 2>/dev/null || echo "-")
+    _ncpu=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
+    _mem=$(awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} /MemFree/{f=$2} END{if(t>0){u=a?(t-a):(t-f); printf "%d%%(%dM)", u*100/t, int(t/1024)} else print "-"}' /proc/meminfo 2>/dev/null)
+    _ptot=$(ps -e --no-headers 2>/dev/null | wc -l | tr -d ' \r\n')
+    _dz=$(ps -eo stat= 2>/dev/null | awk '/^[DZ]/{c++} END{print c+0}')
+    _PR_SUM="Load:${_ld}  CPU:${_ncpu}c  MEM:${_mem}  Proc:${_ptot:-0}(DZ:${_dz:-0})"
+}
+
+_pr_load_tab() {
+    _PR_ID=(); _PR_C1=(); _PR_C2=(); _PR_C3=(); _PR_ST=(); _PR_META=()
+    _PR_TOT=0
+    local _tmp="/tmp/.go_pr_$$" _line _st
+    rm -f "$_tmp" 2>/dev/null
+
+    case "$_PR_TAB" in
+        1) # Top Processes (CPU / MEM / PID sort)
+            local _sk="-pcpu"
+            [ "$_PR_SORT" = "mem" ] && _sk="-pmem"
+            [ "$_PR_SORT" = "pid" ] && _sk="pid"
+            ps -eo pid,user:12,stat,pcpu,pmem,rss,args --sort="$_sk" 2>/dev/null | awk 'NR>1 && NR<=121 {
+                pid=$1; usr=$2; st=$3; cpu=$4; mem=$5; rss=$6;
+                $1=$2=$3=$4=$5=$6=""; sub(/^[ \t]+/,"");
+                printf "%s\t%s\t%s\t%s\t%s\t%dM\t%s\n", pid, usr, st, cpu, mem, int(rss/1024), $0
+            }' >"$_tmp" 2>/dev/null
+            if [ ! -s "$_tmp" ]; then
+                ps aux 2>/dev/null | awk 'NR>1 && NR<=121 {
+                    usr=$1; pid=$2; cpu=$3; mem=$4; rss=$6; st=$8;
+                    cmd=""; for(i=11;i<=NF;i++) cmd=cmd (i>11?" ":"") $i;
+                    printf "%s\t%s\t%s\t%s\t%s\t%dM\t%s\n", pid, usr, st, cpu, mem, int(rss/1024), cmd
+                }' >"$_tmp" 2>/dev/null
+            fi
+            while IFS=$'\t' read -r _pid _usr _pst _cpu _mem _rss _cmd; do
+                [ -z "$_pid" ] && continue
+                local _ci="${_cpu%%.*}" _mi="${_mem%%.*}"
+                case "$_ci" in ''|*[!0-9]*) _ci=0 ;; esac
+                case "$_mi" in ''|*[!0-9]*) _mi=0 ;; esac
+                _st="ok"
+                case "$_pst" in D*|Z*) _st="err" ;; esac
+                [ "$_ci" -ge 80 ] || [ "$_mi" -ge 50 ] && _st="err"
+                [ "$_st" = "ok" ] && { [ "$_ci" -ge 30 ] || [ "$_mi" -ge 20 ]; } && _st="warn"
+                _pr_add_row "pid:${_pid}" "${_pid} ${_usr} [${_pst}]" "C:${_cpu}% M:${_mem}% ${_rss}" "$_cmd" "$_st" "pid|${_pid}|${_usr}"
+            done < "$_tmp"
+            ;;
+
+        2) # System Overview
+            local _kern=$(uname -r 2>/dev/null)
+            local _up=$(uptime 2>/dev/null | sed 's/^[ ]*//')
+            local _lip=$(hostname -I 2>/dev/null | awk '{print $1}')
+            [ -z "$_lip" ] && _lip=$(hostname -i 2>/dev/null | awk '{print $1}')
+            local _cmod=$(awk -F: '/model name/{sub(/^[ \t]+/,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null)
+            local _nc=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
+            local _mi=$(free -m 2>/dev/null | awk '/^Mem:/{printf "총:%dM 사용:%dM 여유:%dM",$2,$3,$4}')
+            local _si=$(free -m 2>/dev/null | awk '/^Swap:/{printf "총:%dM 사용:%dM 여유:%dM",$2,$3,$4}')
+            local _dmax=$(df -P -h 2>/dev/null | awk 'NR>1 && $1 ~ /^\//{gsub(/%/,"",$5); if($5+0>m){m=$5+0; mp=$6; u=$3"/"$2}} END{printf "%d%% (%s %s)",m,mp,u}')
+            local _dz=$(ps -eo stat= 2>/dev/null | awk '/^D/{d++} /^Z/{z++} END{printf "D(IO대기):%d  Z(좀비):%d",d+0,z+0}')
+            _pr_add_row "sys:host"   "호스트 / OS"       "$_TUI_HOST"   "${_TUI_OS} (Kernel ${_kern})" "info" "sys|host|"
+            _pr_add_row "sys:ip"     "네트워크 IP"       "${_lip:--}"   "Public:${publicip:-미조회}  Host:$(hostname 2>/dev/null)" "ok" "sys|ip|"
+            _pr_add_row "sys:up"     "업타임 / 로드"     "ACTIVE"       "$_up" "ok" "sys|up|"
+            _pr_add_row "sys:cpu"    "CPU 코어 / 모델"   "${_nc} Cores" "${_cmod:-Unknown}" "info" "sys|cpu|"
+            _pr_add_row "sys:mem"    "메모리 (RAM)"      "RAM"          "${_mi:--}" "ok" "sys|mem|"
+            _pr_add_row "sys:swap"   "스왑 (Swap)"       "SWAP"         "${_si:--}" "dim" "sys|swap|"
+            _pr_add_row "sys:disk"   "최고 디스크 파티션" "DF MAX"      "${_dmax:--}" "warn" "sys|disk|"
+            _pr_add_row "sys:dz"     "이상 프로세스(D/Z)" "PROC CHECK"  "$_dz" "info" "sys|dz|"
+            ;;
+
+        3) # Cron & Systemd Timers & At Queue
+            if [ -r /etc/crontab ]; then
+                awk '!/^[ \t]*#/ && NF>=7 {sch=$1" "$2" "$3" "$4" "$5; usr=$6; $1=$2=$3=$4=$5=$6=""; sub(/^[ \t]+/,""); printf "%s\t%s\t%s\n",sch,usr,$0}' /etc/crontab >"$_tmp" 2>/dev/null
+                while IFS=$'\t' read -r _sch _usr _cmd; do
+                    _pr_add_row "cron:/etc/crontab" "[/etc/crontab] ${_usr}" "$_sch" "$_cmd" "ok" "file|/etc/crontab|"
+                done < "$_tmp"
+            fi
+            local _cf
+            for _cf in /etc/cron.d/*; do
+                [ -f "$_cf" ] || continue
+                awk -v fn="$(basename "$_cf")" '!/^[ \t]*#/ && !/^[A-Za-z_]+=/ && NF>=7 {sch=$1" "$2" "$3" "$4" "$5; usr=$6; $1=$2=$3=$4=$5=$6=""; sub(/^[ \t]+/,""); printf "%s\t%s\t%s\t%s\n",fn,sch,usr,$0}' "$_cf" >"$_tmp" 2>/dev/null
+                while IFS=$'\t' read -r _fn _sch _usr _cmd; do
+                    _pr_add_row "crond:${_cf}" "[cron.d/${_fn}] ${_usr}" "$_sch" "$_cmd" "info" "file|${_cf}|"
+                done < "$_tmp"
+            done
+            for _cf in /var/spool/cron/* /var/spool/cron/crontabs/*; do
+                [ -f "$_cf" ] || continue
+                local _cu=$(basename "$_cf")
+                awk '!/^[ \t]*#/ && !/^[A-Za-z_]+=/ && NF>=6 {sch=$1" "$2" "$3" "$4" "$5; $1=$2=$3=$4=$5=""; sub(/^[ \t]+/,""); printf "%s\t%s\n",sch,$0}' "$_cf" >"$_tmp" 2>/dev/null
+                while IFS=$'\t' read -r _sch _cmd; do
+                    _pr_add_row "ucron:${_cu}" "[user:${_cu}] crontab" "$_sch" "$_cmd" "ok" "ucron|${_cu}|${_cf}"
+                done < "$_tmp"
+            done
+            if command -v systemctl >/dev/null 2>&1; then
+                systemctl list-timers --all --no-legend --no-pager 2>/dev/null | awk 'NF>=2 {
+                    unit=$(NF-1); act=$NF;
+                    printf "%s\t%s\t%s %s\n", unit, act, $1, $2
+                }' >"$_tmp" 2>/dev/null
+                while IFS=$'\t' read -r _un _ac _nx; do
+                    [ -z "$_un" ] && continue
+                    _pr_add_row "timer:${_un}" "[TIMER] ${_un}" "Next:${_nx}" "Activates: ${_ac}" "dim" "timer|${_un}|"
+                done < "$_tmp"
+            fi
+            if command -v atq >/dev/null 2>&1; then
+                atq 2>/dev/null >"$_tmp"
+                while IFS= read -r _line; do
+                    [ -z "$_line" ] && continue
+                    local _jid=$(printf '%s' "$_line" | awk '{print $1}')
+                    _pr_add_row "at:${_jid}" "[AT #${_jid}] 예약작업" "QUEUED" "$_line ([x]취소)" "warn" "at|${_jid}|"
+                done < "$_tmp"
+            fi
+            ;;
+
+        4) # Active Logins & Listening Ports
+            w -h 2>/dev/null >"$_tmp"
+            while IFS= read -r _line; do
+                [ -z "$_line" ] && continue
+                local _lu=$(printf '%s' "$_line" | awk '{print $1}')
+                local _lt=$(printf '%s' "$_line" | awk '{print $2}')
+                local _lf=$(printf '%s' "$_line" | awk '{print $3}')
+                local _lw=$(printf '%s' "$_line" | awk '{$1=$2=$3=$4=$5=$6=$7=""; sub(/^[ \t]+/,""); print}')
+                _pr_add_row "login:${_lu}:${_lt}" "[LOGIN] ${_lu}@${_lt}" "From:${_lf}" "Cmd: ${_lw}" "info" "login|${_lu}|${_lf}"
+            done < "$_tmp"
+            if command -v ss >/dev/null 2>&1; then
+                command ss -tulnp 2>/dev/null | awk 'NR>1 {printf "%s\t%s\t%s\n",$1,$5,$7}' >"$_tmp"
+            elif command -v netstat >/dev/null 2>&1; then
+                netstat -tulnp 2>/dev/null | awk 'NR>2 {printf "%s\t%s\t%s\n",$1,$4,$7}' >"$_tmp"
+            fi
+            while IFS=$'\t' read -r _proto _addr _proc; do
+                [ -z "$_addr" ] && continue
+                local _pid=$(printf '%s' "$_proc" | sed -n 's/.*pid=\([0-9]*\).*/\1/p')
+                [ -z "$_pid" ] && _pid=$(printf '%s' "$_proc" | awk -F/ '$1~/^[0-9]+$/{print $1}')
+                _pr_add_row "port:${_addr}" "[LISTEN] ${_proto} ${_addr}" "PID:${_pid:--}" "${_proc:-system}" "ok" "port|${_pid}|${_addr}"
+            done < "$_tmp"
+            ;;
+
+        5) # AllTools
+            _pr_add_row "fn:htop"    "htop / top 실시간 프로세스 모니터" "[실시간]" "대화형 CPU/MEM/프로세스 모니터링" "ok" ""
+            _pr_add_row "fn:iotop"   "iotop 디스크 I/O 실시간 모니터" "[실시간]" "디스크 병목 프로세스 즉시 추적" "info" ""
+            _pr_add_row "fn:pstree"  "pstree -pl 전체 프로세스 트리" "[프로세스]" "부모/자식 계층과 PID 전체 보기" "info" ""
+            _pr_add_row "fn:vmstat"  "vmstat 1 10 + iostat + free -h" "[리소스]" "CPU·메모리·I/O·스왑 종합 진단" "ok" ""
+            _pr_add_row "fn:load"    "load 시스템 부하 요약 함수" "[go.sh]" "go.sh 내장 load 진단 실행" "ok" ""
+            _pr_add_row "fn:last"    "최근 로그인 이력 (w + last -n 40)" "[보안]" "최근 접속 계정·IP 이력 확인" "warn" ""
+            _pr_add_row "scut:p"     "[p] 시스템 정보 / 프로세스 관리 메뉴" "[go.env]" "기존 [p] 전체 명령어 목록" "dim" ""
+            _pr_add_row "scut:at"    "[at] at / cron 예약작업 메뉴" "[go.env]" "at 예약·월말 실행·crontab 스니펫" "dim" ""
+            _pr_add_row "scut:lgms"  "[lgms] 로그·열린파일·해킹·장애진단 TUI" "[연계TUI]" "로그·침해·장애 1분 브리핑으로 이동" "info" ""
+            ;;
+    esac
+    rm -f "$_tmp" 2>/dev/null
+}
+
+_pr_build_view() {
+    _PR_VIEW=(); _PR_VCNT=0
+    local _i=0 _q _hay
+    _q=$(printf '%s' "$_PR_SEARCH" | tr '[:upper:]' '[:lower:]')
+    while [ "$_i" -lt "$_PR_TOT" ]; do
+        if [ -z "$_q" ]; then
+            _PR_VIEW[$_PR_VCNT]="$_i"; _PR_VCNT=$((_PR_VCNT + 1))
+        else
+            _hay=$(printf '%s %s %s' "${_PR_C1[$_i]}" "${_PR_C2[$_i]}" "${_PR_C3[$_i]}" | tr '[:upper:]' '[:lower:]')
+            case "$_hay" in *"$_q"*) _PR_VIEW[$_PR_VCNT]="$_i"; _PR_VCNT=$((_PR_VCNT + 1)) ;; esac
+        fi
+        _i=$((_i + 1))
+    done
+    [ "$_PR_CUR" -ge "$_PR_VCNT" ] && _PR_CUR=$((_PR_VCNT > 0 ? _PR_VCNT - 1 : 0))
+    [ "$_PR_CUR" -lt 0 ] && _PR_CUR=0
+    if [ "$_PR_CUR" -lt "$_PR_TOP" ]; then _PR_TOP="$_PR_CUR"
+    elif [ "$_PR_CUR" -ge $((_PR_TOP + _TUI_LIST_MAX)) ]; then _PR_TOP=$((_PR_CUR - _TUI_LIST_MAX + 1)); fi
+    [ "$_PR_TOP" -lt 0 ] && _PR_TOP=0
+}
+
+_pr_render_row() {
+    local _vidx="$1" _sel="$2" _idx="${_PR_VIEW[$1]}"
+    local _c1 _c2 _c3 _st="${_PR_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 56))
+    [ "$_w3" -lt 18 ] && _w3=18
+    _tui_fit "${_PR_C1[$_idx]}" 26; _c1="$_TUI_FIT_OUT"
+    _tui_fit "${_PR_C2[$_idx]}" 24; _c2="$_TUI_FIT_OUT"
+    _tui_fit "${_PR_C3[$_idx]}" "$_w3"; _c3="$_TUI_FIT_OUT"
+    case "$_st" in
+        err)  _sc="$_TUI_ERR" ;;
+        warn) _sc="$_TUI_WARN" ;;
+        info) _sc="$_TUI_INFO" ;;
+        dim)  _sc="$_TUI_DIM" ;;
+    esac
+    if [ "$_sel" = "1" ]; then
+        _tui_p "${_TUI_SEL_BG} > %s  %s  %s\033[K${_TUI_RST}" "$_c1" "$_c2" "$_c3"
+    else
+        _tui_p "   \033[1;37m%s\033[0m  ${_sc}%s${_TUI_RST}  ${_TUI_DIM}%s${_TUI_RST}\033[K" "$_c1" "$_c2" "$_c3"
+    fi
+}
+
+_pr_render_full() {
+    printf '\033[H'
+    _tui_p "${_TUI_HDR_ACC} ◈ Process · System Resource · Cron Studio [prms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}%s\033[K${_TUI_RST}\n" "$_TUI_HOST" "$_PR_SUM"
+    _tui_render_tabs "$_PR_TAB" "TopProcess(${_PR_SORT})" "SysOverview" "Cron&Timers" "Login&Ports" "AllTools"
+    if [ -n "$_PR_SEARCH" ]; then
+        _tui_p "${_TUI_DIV}───${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_PR_SEARCH" "$_PR_VCNT" "${_TUI_DIV_LINE:0:40}"
+    else
+        _tui_p "${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_TUI_DIV_LINE"
+    fi
+    case "$_PR_TAB" in
+        1) _tui_p "${_TUI_COL_HDR}   %-26s  %-24s  %s${_TUI_RST}\033[K\n" "PID / USER / STAT" "CPU% / MEM% / RSS" "COMMAND" ;;
+        2) _tui_p "${_TUI_COL_HDR}   %-26s  %-24s  %s${_TUI_RST}\033[K\n" "SYSTEM ITEM" "VALUE" "DETAILS" ;;
+        3) _tui_p "${_TUI_COL_HDR}   %-26s  %-24s  %s${_TUI_RST}\033[K\n" "CRON / TIMER / AT" "SCHEDULE / NEXT" "COMMAND / UNIT" ;;
+        4) _tui_p "${_TUI_COL_HDR}   %-26s  %-24s  %s${_TUI_RST}\033[K\n" "SESSION / LISTEN PORT" "FROM / PID" "PROCESS / CMD" ;;
+        5) _tui_p "${_TUI_COL_HDR}   %-26s  %-24s  %s${_TUI_RST}\033[K\n" "TOOL / MENU" "TYPE" "DESCRIPTION" ;;
+    esac
+    local _r=0 _vi
+    while [ "$_r" -lt "$_TUI_LIST_MAX" ]; do
+        _vi=$((_PR_TOP + _r))
+        if [ "$_vi" -lt "$_PR_VCNT" ]; then
+            if [ "$_vi" -eq "$_PR_CUR" ]; then _pr_render_row "$_vi" 1; else _pr_render_row "$_vi" 0; fi
+            printf '\n'
+        else
+            printf '\033[K\n'
+        fi
+        _r=$((_r + 1))
+    done
+    _tui_p "${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_TUI_DIV_LINE"
+    case "$_PR_TAB" in
+        1) _tui_p "${_TUI_KEY}[Enter/i]${_TUI_RST}PID상세 ${_TUI_KEY}[s]${_TUI_RST}정렬(cpu/mem/pid) ${_TUI_KEY}[n]${_TUI_RST}저부하(renice) ${_TUI_KEY}[K]${_TUI_RST}종료(kill) ${_TUI_KEY}[t]${_TUI_RST}pstree ${_TUI_KEY}[/]${_TUI_RST}검색 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        2) _tui_p "${_TUI_KEY}[Enter]${_TUI_RST}종합리포트(vmstat/free/df) ${_TUI_KEY}[h]${_TUI_RST}htop/top ${_TUI_KEY}[i]${_TUI_RST}iotop ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        3) _tui_p "${_TUI_KEY}[Enter/e]${_TUI_RST}크론편집/상태 ${_TUI_KEY}[a]${_TUI_RST}at예약추가 ${_TUI_KEY}[x]${_TUI_RST}at취소 ${_TUI_KEY}[l]${_TUI_RST}크론로그 ${_TUI_KEY}[/]${_TUI_RST}검색 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        4) _tui_p "${_TUI_KEY}[Enter/i]${_TUI_RST}PID/세션상세 ${_TUI_KEY}[l]${_TUI_RST}최근로그인(last) ${_TUI_KEY}[f]${_TUI_RST}실패로그인(lastb) ${_TUI_KEY}[/]${_TUI_RST}검색 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        5) _tui_p "${_TUI_KEY}[Enter]${_TUI_RST}선택 도구/메뉴 실행  ${_TUI_KEY}[1-5/←→/Tab]${_TUI_RST}탭이동  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+    esac
+    _tui_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_PR_MSG:-}"
+}
+
+_pr_render_delta() {
+    local _old="$1" _new="$2" _row
+    if [ "$_old" -ge "$_PR_TOP" ] && [ "$_old" -lt $((_PR_TOP + _TUI_LIST_MAX)) ]; then
+        _row=$((5 + _old - _PR_TOP))
+        printf '\033[%d;1H' "$_row"; _pr_render_row "$_old" 0
+    fi
+    if [ "$_new" -ge "$_PR_TOP" ] && [ "$_new" -lt $((_PR_TOP + _TUI_LIST_MAX)) ]; then
+        _row=$((5 + _new - _PR_TOP))
+        printf '\033[%d;1H' "$_row"; _pr_render_row "$_new" 1
+    fi
+}
+
+_pr_show_pid_detail() {
+    local _pid="$1"
+    [ -z "$_pid" ] && return 0
+    _tui_leave
+    {
+        printf '\033[1;36m◈ 프로세스 상세: PID %s\033[0m\n\n' "$_pid"
+        ps -fp "$_pid" -ww 2>/dev/null || ps -p "$_pid" -f 2>/dev/null
+        if command -v pstree >/dev/null 2>&1; then
+            printf '\n\033[1;33m[프로세스 트리]\033[0m\n'
+            pstree -sp "$_pid" 2>/dev/null || pstree -p "$_pid" 2>/dev/null
+        fi
+        if [ -r "/proc/${_pid}/status" ]; then
+            printf '\n\033[1;33m[/proc/%s/status 핵심]\033[0m\n' "$_pid"
+            grep -E '^(Name|State|PPid|Uid|Threads|VmSize|VmRSS):' "/proc/${_pid}/status" 2>/dev/null
+        fi
+        if command -v lsof >/dev/null 2>&1; then
+            printf '\n\033[1;33m[열린 파일/소켓 상위 25개]\033[0m\n'
+            lsof -nP -p "$_pid" 2>/dev/null | head -n 26
+        fi
+    } | less -RX
+    _tui_enter
+}
+
+prms() {
+    _tui_detect_env
+    _PR_TAB=1; _PR_SORT="cpu"; _PR_CUR=0; _PR_TOP=0; _PR_SEARCH=""; _PR_MSG="✔ Process · Resource · Cron Studio 준비 완료 ([1-5] 탭, ? 도움말)"
+    local _old_trap=$(trap -p INT) _dirty=1 _prev_cur=0 _prev_top=0 _idx _id _meta _m1 _m2 _m3
+    trap '_tui_leave; printf "\n"; return 0' INT
+    _tui_enter
+    _pr_load_summary; _pr_load_tab; _pr_build_view
+
+    while true; do
+        if [ "$_dirty" = "1" ]; then
+            _pr_render_full; _dirty=0
+        elif [ "$_prev_top" != "$_PR_TOP" ]; then
+            _pr_render_full
+        elif [ "$_prev_cur" != "$_PR_CUR" ]; then
+            _pr_render_delta "$_prev_cur" "$_PR_CUR"
+        fi
+        _prev_cur="$_PR_CUR"; _prev_top="$_PR_TOP"
+
+        _tui_read_key
+        _idx=""
+        [ "$_PR_VCNT" -gt 0 ] && _idx="${_PR_VIEW[$_PR_CUR]}"
+
+        case "$_TUI_K" in
+            QUIT|q|Q) break ;;
+            ESC)
+                if [ -n "$_PR_SEARCH" ]; then
+                    _PR_SEARCH=""; _PR_CUR=0; _PR_TOP=0; _pr_build_view; _dirty=1; _PR_MSG="✔ 검색 초기화"
+                else
+                    break
+                fi
+                ;;
+            UP|k)   [ "$_PR_CUR" -gt 0 ] && _PR_CUR=$((_PR_CUR - 1)) ;;
+            DOWN|j) [ "$_PR_CUR" -lt $((_PR_VCNT - 1)) ] && _PR_CUR=$((_PR_CUR + 1)) ;;
+            PGUP)   _PR_CUR=$((_PR_CUR - _TUI_LIST_MAX)); [ "$_PR_CUR" -lt 0 ] && _PR_CUR=0 ;;
+            PGDN)   _PR_CUR=$((_PR_CUR + _TUI_LIST_MAX)); [ "$_PR_CUR" -ge "$_PR_VCNT" ] && _PR_CUR=$((_PR_VCNT > 0 ? _PR_VCNT - 1 : 0)) ;;
+            HOME)   _PR_CUR=0 ;;
+            END)    _PR_CUR=$((_PR_VCNT > 0 ? _PR_VCNT - 1 : 0)) ;;
+            RIGHT|TAB) _PR_TAB=$((_PR_TAB % 5 + 1)); _PR_CUR=0; _PR_TOP=0; _pr_load_tab; _pr_build_view; _dirty=1 ;;
+            LEFT)      _PR_TAB=$(( (_PR_TAB + 3) % 5 + 1 )); _PR_CUR=0; _PR_TOP=0; _pr_load_tab; _pr_build_view; _dirty=1 ;;
+            1|2|3|4|5)
+                if [ "$_PR_TAB" != "$_TUI_K" ]; then
+                    _PR_TAB="$_TUI_K"; _PR_CUR=0; _PR_TOP=0; _pr_load_tab; _pr_build_view; _dirty=1
+                fi
+                ;;
+            /)
+                _tui_leave
+                _tui_p '검색어 입력 (빈 값=초기화): '
+                IFS= read -r _PR_SEARCH </dev/tty
+                _PR_CUR=0; _PR_TOP=0; _pr_build_view; _tui_enter; _dirty=1
+                ;;
+            r|R)
+                _tui_detect_env; _pr_load_summary; _pr_load_tab; _pr_build_view; _dirty=1
+                _PR_MSG="✔ 프로세스·리소스·크론 상태 새로고침 완료"
+                ;;
+            \?|h)
+                if [ "$_PR_TAB" = "2" ] && [ "$_TUI_K" = "h" ]; then
+                    _tui_leave
+                    if command -v htop >/dev/null 2>&1; then htop; else top; fi
+                    _tui_enter; _dirty=1
+                else
+                    _tui_leave
+                    _tui_p "${_TUI_HDR_ACC} ◈ Process · System Resource · Cron Studio [prms] 도움말 \033[K${_TUI_RST}\n\n"
+                    _tui_p "  ${_TUI_KEY}[공통]${_TUI_RST}  1-5/←→/Tab:탭이동  ↑↓/j/k:이동  /:검색  r:새로고침  q/ESC:종료\n\n"
+                    _tui_p "  ${_TUI_KEY}[1:TopProcess]${_TUI_RST} Enter/i:PID상세  s:정렬전환(cpu/mem/pid)  n:저부하(renice+ionice)  K:종료  t:pstree\n"
+                    _tui_p "  ${_TUI_KEY}[2:SysOverview]${_TUI_RST} Enter:종합리포트  h:htop/top  i:iotop\n"
+                    _tui_p "  ${_TUI_KEY}[3:Cron&Timers]${_TUI_RST} Enter/e:편집/상태  a:at예약추가  x:at취소  l:크론로그\n"
+                    _tui_p "  ${_TUI_KEY}[4:Login&Ports]${_TUI_RST} Enter/i:PID상세  l:last(최근로그인)  f:lastb(실패로그인)\n"
+                    _tui_p "  ${_TUI_KEY}[5:AllTools]${_TUI_RST}    Enter:htop/iotop/pstree/[p]/[at]/[lgms] 실행\n"
+                    _tui_pause; _tui_enter; _dirty=1
+                fi
+                ;;
+            *)
+                [ -z "$_idx" ] && continue
+                _id="${_PR_ID[$_idx]}"; _meta="${_PR_META[$_idx]}"
+                IFS='|' read -r _m1 _m2 _m3 <<EOF
+$_meta
+EOF
+                case "$_PR_TAB" in
+                    1)
+                        case "$_TUI_K" in
+                            ENTER|i|I) _pr_show_pid_detail "$_m2"; _dirty=1 ;;
+                            s|S)
+                                case "$_PR_SORT" in
+                                    cpu) _PR_SORT="mem" ;;
+                                    mem) _PR_SORT="pid" ;;
+                                    *)   _PR_SORT="cpu" ;;
+                                esac
+                                _pr_load_tab; _pr_build_view; _dirty=1
+                                _PR_MSG="✔ 정렬 기준 변경: ${_PR_SORT}"
+                                ;;
+                            n|N)
+                                _tui_leave
+                                if _tui_confirm "PID ${_m2} 를 저부하(renice 19 + ionice -c2 -n7)로 전환할까요?"; then
+                                    renice -n 19 -p "$_m2" 2>&1
+                                    command -v ionice >/dev/null 2>&1 && ionice -c2 -n7 -p "$_m2" 2>&1
+                                    _PR_MSG="✔ 저부하 전환 완료: PID ${_m2}"
+                                fi
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            K)
+                                _tui_leave
+                                ps -fp "$_m2" 2>/dev/null
+                                if _tui_confirm "PID ${_m2} (${_m3}) 를 종료(SIGTERM)할까요?"; then
+                                    kill "$_m2" 2>&1
+                                    sleep 1
+                                    if kill -0 "$_m2" 2>/dev/null && _tui_confirm "아직 살아있습니다. 강제 종료(kill -9)할까요?"; then
+                                        kill -9 "$_m2" 2>&1
+                                    fi
+                                    _pr_load_summary; _pr_load_tab; _pr_build_view
+                                    _PR_MSG="✔ 종료 신호 전송 완료: PID ${_m2}"
+                                fi
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            t|T)
+                                _tui_leave
+                                command -v pstree >/dev/null 2>&1 && pstree -pl 2>&1 | less -RX || ps -ef --forest 2>&1 | less -RX
+                                _tui_enter; _dirty=1
+                                ;;
+                        esac
+                        ;;
+                    2)
+                        case "$_TUI_K" in
+                            ENTER)
+                                _tui_leave
+                                {
+                                    printf '\033[1;36m◈ 시스템 종합 리소스 리포트\033[0m\n\n'
+                                    printf '=== free -h ===\n'; free -h 2>/dev/null || free -m 2>/dev/null
+                                    printf '\n=== vmstat 1 3 ===\n'; vmstat 1 3 2>/dev/null
+                                    printf '\n=== iostat ===\n'; iostat 2>/dev/null || echo "iostat 미설치"
+                                    printf '\n=== df -h ===\n'; df -h 2>/dev/null
+                                } | less -RX
+                                _tui_enter; _dirty=1
+                                ;;
+                            i|I) _tui_leave; command -v iotop >/dev/null 2>&1 && iotop || { echo "iotop 미설치 (yyay iotop)"; _tui_pause; }; _tui_enter; _dirty=1 ;;
+                        esac
+                        ;;
+                    3)
+                        case "$_TUI_K" in
+                            ENTER|e|E)
+                                _tui_leave
+                                case "$_m1" in
+                                    file)  declare -f vi2 >/dev/null 2>&1 && vi2 "$_m2" || vi "$_m2" ;;
+                                    ucron) crontab -e -u "$_m2" ;;
+                                    timer) systemctl status "$_m2" --no-pager 2>&1 | less -RX ;;
+                                    at)    at -c "$_m2" 2>&1 | tail -n 30 | less -RX ;;
+                                esac
+                                _pr_load_tab; _pr_build_view; _tui_enter; _dirty=1
+                                ;;
+                            a|A)
+                                _tui_leave
+                                if command -v at >/dev/null 2>&1; then
+                                    local _at_t="" _at_c=""
+                                    printf '실행 시각 입력 (예: now + 10 min, 23:00): '
+                                    IFS= read -r _at_t </dev/tty
+                                    printf '실행할 명령어 입력: '
+                                    IFS= read -r _at_c </dev/tty
+                                    if [ -n "$_at_t" ] && [ -n "$_at_c" ]; then
+                                        printf '%s\n' "$_at_c" | at "$_at_t" 2>&1
+                                        _PR_MSG="✔ at 예약 등록 완료 (${_at_t})"
+                                    fi
+                                else
+                                    echo "at 패키지 미설치 (yyay at)"
+                                fi
+                                _pr_load_tab; _pr_build_view; _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            x|X)
+                                if [ "$_m1" = "at" ]; then
+                                    _tui_leave
+                                    if _tui_confirm "at 예약작업 #${_m2} 를 취소(atrm)할까요?"; then
+                                        atrm "$_m2" 2>&1
+                                        _pr_load_tab; _pr_build_view
+                                        _PR_MSG="✔ at 작업 취소 완료: #${_m2}"
+                                    fi
+                                    _tui_pause; _tui_enter; _dirty=1
+                                fi
+                                ;;
+                            l|L)
+                                _tui_leave
+                                {
+                                    if [ -r /var/log/cron ]; then tail -n 100 /var/log/cron
+                                    elif command -v journalctl >/dev/null 2>&1; then journalctl -u cron -u crond -n 100 --no-pager 2>/dev/null
+                                    else echo "크론 로그 파일을 찾을 수 없습니다."
+                                    fi
+                                } | less -RX
+                                _tui_enter; _dirty=1
+                                ;;
+                        esac
+                        ;;
+                    4)
+                        case "$_TUI_K" in
+                            ENTER|i|I)
+                                if [ "$_m1" = "port" ] && [ -n "$_m2" ]; then
+                                    _pr_show_pid_detail "$_m2"; _dirty=1
+                                elif [ "$_m1" = "login" ]; then
+                                    _tui_leave; ps -fu "$_m2" 2>&1 | less -RX; _tui_enter; _dirty=1
+                                fi
+                                ;;
+                            l|L) _tui_leave; last -n 40 2>&1 | less -RX; _tui_enter; _dirty=1 ;;
+                            f|F) _tui_leave; lastb -n 30 2>&1 | less -RX; _tui_enter; _dirty=1 ;;
+                        esac
+                        ;;
+                    5)
+                        if [ "$_TUI_K" = "ENTER" ]; then
+                            case "$_id" in
+                                fn:htop)   _tui_leave; command -v htop >/dev/null 2>&1 && htop || top; _tui_enter ;;
+                                fn:iotop)  _tui_leave; command -v iotop >/dev/null 2>&1 && iotop || { echo "iotop 미설치"; _tui_pause; }; _tui_enter ;;
+                                fn:pstree) _tui_leave; command -v pstree >/dev/null 2>&1 && pstree -pl | less -RX || ps -ef | less -RX; _tui_enter ;;
+                                fn:vmstat) _tui_leave; { free -h; echo ""; vmstat 1 5; } | less -RX; _tui_enter ;;
+                                fn:load)   _tui_leave; declare -f load >/dev/null 2>&1 && load || uptime; _tui_pause; _tui_enter ;;
+                                fn:last)   _tui_leave; { w; echo ""; last -n 30; } | less -RX; _tui_enter ;;
+                                scut:lgms) _tui_leave; declare -f lgms >/dev/null 2>&1 && lgms; _tui_enter ;;
+                                scut:*)    _tui_run_scut "${_id#scut:}" ;;
+                            esac
+                            _pr_load_summary; _pr_load_tab; _pr_build_view; _dirty=1
+                        fi
+                        ;;
+                esac
+                ;;
+        esac
+        if [ "$_PR_CUR" -lt "$_PR_TOP" ]; then _PR_TOP="$_PR_CUR"
+        elif [ "$_PR_CUR" -ge $((_PR_TOP + _TUI_LIST_MAX)) ]; then _PR_TOP=$((_PR_CUR - _TUI_LIST_MAX + 1)); fi
+    done
+
+    tput cnorm 2>/dev/null; stty sane 2>/dev/null
+    [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+    printf '\n'
+}
+
+# ==============================================================================
+# 통합 클라우드·Rclone·원격마운트 스튜디오: clms (Cloud & Remote Mount Studio)
+# - 5개 탭: [1]Remotes [2]NetMounts [3]RcloneOps [4]FastTransfer [5]AllTools
+# - 공통 TUI 코어(_tui_*) 적용, Bash 2.05/3.x+ & EUC-KR/UTF-8 완벽 호환
+# ==============================================================================
+
+_cl_add_row() {
+    _CL_ID[$_CL_TOT]="$1"
+    _CL_C1[$_CL_TOT]="$2"
+    _CL_C2[$_CL_TOT]="$3"
+    _CL_C3[$_CL_TOT]="$4"
+    _CL_ST[$_CL_TOT]="$5"
+    _CL_META[$_CL_TOT]="$6"
+    _CL_TOT=$((_CL_TOT + 1))
+}
+
+_cl_find_rclone_conf() {
+    if [ -r /root/.config/rclone/rclone.conf ]; then echo "/root/.config/rclone/rclone.conf"
+    elif [ -r "$HOME/.config/rclone/rclone.conf" ]; then echo "$HOME/.config/rclone/rclone.conf"
+    fi
+}
+
+_cl_load_summary() {
+    local _rc="미설치" _rcnt=0 _nm=0 _td="OFF" _cf=$(_cl_find_rclone_conf)
+    if command -v rclone >/dev/null 2>&1; then
+        _rc="OK"
+        [ -n "$_cf" ] && _rcnt=$(grep -c '^\[.*\]' "$_cf" 2>/dev/null || echo 0)
+    fi
+    _nm=$(awk '$3 ~ /^(fuse\.rclone|fuse\.sshfs|fuse\.curlftpfs|nfs|nfs4|cifs|smb3)$/ {c++} END{print c+0}' /proc/mounts 2>/dev/null)
+    pgrep -f teldrive >/dev/null 2>&1 && _td="ON"
+    _CL_SUM="Rclone:${_rc}(${_rcnt})  NetMounts:${_nm:-0}  Teldrive:${_td}"
+}
+
+_cl_load_tab() {
+    _CL_ID=(); _CL_C1=(); _CL_C2=(); _CL_C3=(); _CL_ST=(); _CL_META=()
+    _CL_TOT=0
+    local _tmp="/tmp/.go_cl_$$" _cf=$(_cl_find_rclone_conf) _rn _rt _mp _ft _src
+    rm -f "$_tmp" 2>/dev/null
+
+    case "$_CL_TAB" in
+        1) # Rclone Remotes
+            if [ -n "$_cf" ] && [ -r "$_cf" ]; then
+                awk '
+                    /^\[.+\]/ {
+                        if(name!="") printf "%s\t%s\n", name, (typ==""?"unknown":typ);
+                        gsub(/^\[|\][ \t\r]*$/,""); name=$0; typ=""; next
+                    }
+                    /^[ \t]*type[ \t]*=/ {
+                        sub(/^[^=]*=[ \t]*/,""); gsub(/\r/,""); typ=$0
+                    }
+                    END { if(name!="") printf "%s\t%s\n", name, (typ==""?"unknown":typ) }
+                ' "$_cf" >"$_tmp" 2>/dev/null
+                while IFS=$'\t' read -r _rn _rt; do
+                    [ -z "$_rn" ] && continue
+                    local _mntd=$(awk -v r="${_rn}:" '$1 ~ "^"r {print $2; exit}' /proc/mounts 2>/dev/null)
+                    if [ -n "$_mntd" ]; then
+                        _cl_add_row "rem:${_rn}" "[RCLONE] ${_rn}:" "MOUNTED (${_rt})" "-> ${_mntd} ([Enter]lsd [a]용량 [c]복사)" "ok" "rem|${_rn}|${_mntd}"
+                    else
+                        _cl_add_row "rem:${_rn}" "[RCLONE] ${_rn}:" "${_rt}" "미마운트 ([Enter]lsd [m]마운트 [a]용량 [c]복사)" "info" "rem|${_rn}|"
+                    fi
+                done < "$_tmp"
+            fi
+            if [ "$_CL_TOT" -eq 0 ]; then
+                _cl_add_row "none" "(rclone 리모트 없음)" "-" "[e] 키로 rclone config 설정 또는 설치" "dim" "none||"
+            fi
+            ;;
+
+        2) # Active Network / Cloud Mounts
+            awk '$3 ~ /^(fuse\.rclone|fuse\.sshfs|fuse\.curlftpfs|nfs|nfs4|cifs|smb3|davfs)$/ {printf "%s\t%s\t%s\n",$2,$3,$1}' /proc/mounts 2>/dev/null >"$_tmp"
+            while IFS=$'\t' read -r _mp _ft _src; do
+                [ -z "$_mp" ] && continue
+                _cl_add_row "mnt:${_mp}" "$_mp" "[${_ft}]" "Source: ${_src} ([Enter]탐색 [u]언마운트)" "ok" "mnt|${_mp}|${_ft}"
+            done < "$_tmp"
+            if [ "$_CL_TOT" -eq 0 ]; then
+                _cl_add_row "none" "(활성 원격 마운트 없음)" "-" "[s] SSHFS 마운트 · [n] NFS 마운트 · [1] Rclone 마운트" "dim" "none||"
+            fi
+            ;;
+
+        3) # Rclone Operations & Recipes
+            _cl_add_row "op:config"    "rclone config (리모트 추가/수정)" "[설정]" "대화형 클라우드 리모트 구성" "ok" ""
+            _cl_add_row "op:conf_edit" "vi2 rclone.conf (설정파일 직접편집)" "[편집]" "${_cf:-~/.config/rclone/rclone.conf}" "info" ""
+            _cl_add_row "op:copy"      "rclone copy (로컬 <-> 리모트 고속 복사)" "[전송]" "경로 입력 → --progress --transfers=8 복사" "ok" ""
+            _cl_add_row "op:sync"      "rclone sync (단방향 미러 동기화)" "[주의]" "대상 경로를 원본과 동일하게 동기화 (사전확인)" "warn" ""
+            _cl_add_row "op:serve"     "rclone serve http/webdav (임시 웹공유)" "[공유]" "원격 리모트를 HTTP/WebDAV로 즉시 서빙" "info" ""
+            _cl_add_row "op:cache_clr" "rclone VFS 캐시 정리 (/tmp/rclone/Cache)" "[정리]" "임시 캐시 용량 확인 및 비우기" "warn" ""
+            _cl_add_row "op:install"   "rclone 최신 설치 / 업데이트" "[설치]" "공식 설치 스크립트 실행 (curl https://rclone.org/install.sh)" "dim" ""
+            ;;
+
+        4) # Fast Transfer & BYUS Storage Scripts
+            [ -x /script/starnfs ] && _cl_add_row "byus:starnfs" "[BYUS] /script/starnfs (Star NFS 토글)" "INSTALLED" "상태 확인 / 원터치 마운트 / 언마운트" "ok" "cmd|/script/starnfs|"
+            [ -x /script/mount_drives.sh ] && _cl_add_row "byus:mdrives" "[BYUS] /script/mount_drives.sh" "INSTALLED" "클라우드 드라이브 일괄 마운트/상태/해제" "ok" "cmd|/script/mount_drives.sh|"
+            _cl_add_row "fn:ncp"    "ncp - 원격 -> 로컬 고속 압축스트림 복사" "[SSH전송]" "tar/zstd 스트림으로 대용량 폴더 초고속 수신" "info" ""
+            _cl_add_row "fn:ncpr"   "ncpr - 로컬 -> 원격 고속 압축스트림 전송" "[SSH전송]" "로컬 폴더를 원격 서버로 초고속 푸시" "info" ""
+            _cl_add_row "fn:ncpzip" "ncpzip - 원격 폴더 -> 로컬 .tar.gz 저장" "[압축백업]" "원격 경로를 로컬 백업 아카이브로 즉시 저장" "info" ""
+            _cl_add_row "scut:tel"  "[tel] Teldrive 데몬 관리 메뉴" "[Teldrive]" "Teldrive 서비스·설정·포트 관리" "dim" ""
+            _cl_add_row "scut:telr" "[telr] Teldrive-Rclone 포크 메뉴" "[Teldrive]" "Teldrive 전용 rclone 연동 설정" "dim" ""
+            ;;
+
+        5) # AllTools
+            _cl_add_row "scut:cl"       "[cl] 클라우드 관리 기본 메뉴" "[go.env]" "SSHFS·curlftpfs·ncp 기본 명령어" "dim" ""
+            _cl_add_row "scut:cc"       "[cc] rclone mount 고급 메뉴" "[go.env]" "VFS 캐시·rc.local 등록·자동마운트" "dim" ""
+            _cl_add_row "scut:rclone"   "[rclone] rclone 직접 명령어" "[go.env]" "lsd/copy/sync/purge 전체 명령 모음" "dim" ""
+            _cl_add_row "scut:rclones"  "[rclones] rclone serve 메뉴" "[go.env]" "HTTP/WebDAV/FTP/SFTP 서빙 명령 모음" "dim" ""
+            _cl_add_row "scut:nfs"      "[nfs] NFS 서버 / 클라이언트" "[go.env]" "NFS 공유 및 마운트 메뉴" "dim" ""
+            _cl_add_row "scut:afs"      "[afs] autofs 자동 NFS 마운트" "[go.env]" "온디맨드 자동 마운트 구성" "dim" ""
+            _cl_add_row "scut:smb"      "[smb] Samba(SMB) 공유 메뉴" "[go.env]" "CIFS/SMB 서버·클라이언트 관리" "dim" ""
+            _cl_add_row "scut:curlftps" "[curlftps] curlftpfs 설치/마운트" "[go.env]" "FTP 경로 로컬 마운트" "dim" ""
+            ;;
+    esac
+    rm -f "$_tmp" 2>/dev/null
+}
+
+_cl_build_view() {
+    _CL_VIEW=(); _CL_VCNT=0
+    local _i=0 _q _hay
+    _q=$(printf '%s' "$_CL_SEARCH" | tr '[:upper:]' '[:lower:]')
+    while [ "$_i" -lt "$_CL_TOT" ]; do
+        if [ -z "$_q" ]; then
+            _CL_VIEW[$_CL_VCNT]="$_i"; _CL_VCNT=$((_CL_VCNT + 1))
+        else
+            _hay=$(printf '%s %s %s' "${_CL_C1[$_i]}" "${_CL_C2[$_i]}" "${_CL_C3[$_i]}" | tr '[:upper:]' '[:lower:]')
+            case "$_hay" in *"$_q"*) _CL_VIEW[$_CL_VCNT]="$_i"; _CL_VCNT=$((_CL_VCNT + 1)) ;; esac
+        fi
+        _i=$((_i + 1))
+    done
+    [ "$_CL_CUR" -ge "$_CL_VCNT" ] && _CL_CUR=$((_CL_VCNT > 0 ? _CL_VCNT - 1 : 0))
+    [ "$_CL_CUR" -lt 0 ] && _CL_CUR=0
+    if [ "$_CL_CUR" -lt "$_CL_TOP" ]; then _CL_TOP="$_CL_CUR"
+    elif [ "$_CL_CUR" -ge $((_CL_TOP + _TUI_LIST_MAX)) ]; then _CL_TOP=$((_CL_CUR - _TUI_LIST_MAX + 1)); fi
+    [ "$_CL_TOP" -lt 0 ] && _CL_TOP=0
+}
+
+_cl_render_row() {
+    local _vidx="$1" _sel="$2" _idx="${_CL_VIEW[$1]}"
+    local _c1 _c2 _c3 _st="${_CL_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 58))
+    [ "$_w3" -lt 18 ] && _w3=18
+    _tui_fit "${_CL_C1[$_idx]}" 30; _c1="$_TUI_FIT_OUT"
+    _tui_fit "${_CL_C2[$_idx]}" 22; _c2="$_TUI_FIT_OUT"
+    _tui_fit "${_CL_C3[$_idx]}" "$_w3"; _c3="$_TUI_FIT_OUT"
+    case "$_st" in
+        err)  _sc="$_TUI_ERR" ;;
+        warn) _sc="$_TUI_WARN" ;;
+        info) _sc="$_TUI_INFO" ;;
+        dim)  _sc="$_TUI_DIM" ;;
+    esac
+    if [ "$_sel" = "1" ]; then
+        _tui_p "${_TUI_SEL_BG} > %s  %s  %s\033[K${_TUI_RST}" "$_c1" "$_c2" "$_c3"
+    else
+        _tui_p "   \033[1;37m%s\033[0m  ${_sc}%s${_TUI_RST}  ${_TUI_DIM}%s${_TUI_RST}\033[K" "$_c1" "$_c2" "$_c3"
+    fi
+}
+
+_cl_render_full() {
+    printf '\033[H'
+    _tui_p "${_TUI_HDR_ACC} ◈ Cloud · Rclone · Remote Mount Studio [clms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}%s\033[K${_TUI_RST}\n" "$_TUI_HOST" "$_CL_SUM"
+    _tui_render_tabs "$_CL_TAB" "Remotes" "NetMounts" "RcloneOps" "FastTransfer" "AllTools"
+    if [ -n "$_CL_SEARCH" ]; then
+        _tui_p "${_TUI_DIV}───${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_CL_SEARCH" "$_CL_VCNT" "${_TUI_DIV_LINE:0:40}"
+    else
+        _tui_p "${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_TUI_DIV_LINE"
+    fi
+    case "$_CL_TAB" in
+        1) _tui_p "${_TUI_COL_HDR}   %-30s  %-22s  %s${_TUI_RST}\033[K\n" "RCLONE REMOTE" "TYPE / STATE" "MOUNTPOINT / ACTIONS" ;;
+        2) _tui_p "${_TUI_COL_HDR}   %-30s  %-22s  %s${_TUI_RST}\033[K\n" "MOUNT POINT" "FS TYPE" "REMOTE SOURCE" ;;
+        3) _tui_p "${_TUI_COL_HDR}   %-30s  %-22s  %s${_TUI_RST}\033[K\n" "RCLONE OPERATION" "MODE" "DESCRIPTION" ;;
+        4) _tui_p "${_TUI_COL_HDR}   %-30s  %-22s  %s${_TUI_RST}\033[K\n" "TRANSFER / BYUS STORAGE" "STATUS" "DESCRIPTION" ;;
+        5) _tui_p "${_TUI_COL_HDR}   %-30s  %-22s  %s${_TUI_RST}\033[K\n" "MENU / TOOL" "CATEGORY" "DESCRIPTION" ;;
+    esac
+    local _r=0 _vi
+    while [ "$_r" -lt "$_TUI_LIST_MAX" ]; do
+        _vi=$((_CL_TOP + _r))
+        if [ "$_vi" -lt "$_CL_VCNT" ]; then
+            if [ "$_vi" -eq "$_CL_CUR" ]; then _cl_render_row "$_vi" 1; else _cl_render_row "$_vi" 0; fi
+            printf '\n'
+        else
+            printf '\033[K\n'
+        fi
+        _r=$((_r + 1))
+    done
+    _tui_p "${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_TUI_DIV_LINE"
+    case "$_CL_TAB" in
+        1) _tui_p "${_TUI_KEY}[Enter/l]${_TUI_RST}폴더목록(lsd) ${_TUI_KEY}[a]${_TUI_RST}용량(about) ${_TUI_KEY}[m]${_TUI_RST}마운트 ${_TUI_KEY}[c]${_TUI_RST}복사/동기화 ${_TUI_KEY}[e]${_TUI_RST}rclone config ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        2) _tui_p "${_TUI_KEY}[Enter/o]${_TUI_RST}탐색기열기 ${_TUI_KEY}[u]${_TUI_RST}안전언마운트 ${_TUI_KEY}[s]${_TUI_RST}SSHFS마운트 ${_TUI_KEY}[n]${_TUI_RST}NFS마운트 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        3|4|5) _tui_p "${_TUI_KEY}[Enter]${_TUI_RST}선택 작업/메뉴 실행  ${_TUI_KEY}[1-5/←→/Tab]${_TUI_RST}탭이동  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[r]${_TUI_RST}갱신  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+    esac
+    _tui_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_CL_MSG:-}"
+}
+
+_cl_render_delta() {
+    local _old="$1" _new="$2" _row
+    if [ "$_old" -ge "$_CL_TOP" ] && [ "$_old" -lt $((_CL_TOP + _TUI_LIST_MAX)) ]; then
+        _row=$((5 + _old - _CL_TOP))
+        printf '\033[%d;1H' "$_row"; _cl_render_row "$_old" 0
+    fi
+    if [ "$_new" -ge "$_CL_TOP" ] && [ "$_new" -lt $((_CL_TOP + _TUI_LIST_MAX)) ]; then
+        _row=$((5 + _new - _CL_TOP))
+        printf '\033[%d;1H' "$_row"; _cl_render_row "$_new" 1
+    fi
+}
+
+rclone_quick_mount() {
+    local _rem="$1" _mp="$2" _rpath="${3:-/}" _cf=$(_cl_find_rclone_conf)
+    if [ -z "$_rem" ]; then
+        printf 'Rclone 리모트명 입력 (예: gd_forsys02): '
+        IFS= read -r _rem </dev/tty
+    fi
+    [ -z "$_rem" ] && return 1
+    [ -z "$_mp" ] && _mp="/mnt/${_rem}"
+    mkdir -p "$_mp" /tmp/rclone/Cache /tmp/rclone/Log 2>/dev/null
+    local _cfg_arg=""
+    [ -n "$_cf" ] && _cfg_arg="--config $_cf"
+    echo "마운트 시작: ${_rem}:${_rpath} -> ${_mp}"
+    rclone mount "${_rem}:${_rpath}" "$_mp" $_cfg_arg --daemon --allow-other --vfs-cache-mode writes --cache-dir /tmp/rclone/Cache --log-file "/tmp/rclone/Log/${_rem}.log" 2>&1
+    sleep 1
+    df -h "$_mp" 2>/dev/null || mount | grep "$_mp"
+}
+
+clms() {
+    _tui_detect_env
+    _CL_TAB=1; _CL_CUR=0; _CL_TOP=0; _CL_SEARCH=""; _CL_MSG="✔ Cloud · Rclone · Remote Mount Studio 준비 완료 ([1-5] 탭, ? 도움말)"
+    local _old_trap=$(trap -p INT) _dirty=1 _prev_cur=0 _prev_top=0 _idx _id _meta _m1 _m2 _m3
+    trap '_tui_leave; printf "\n"; return 0' INT
+    _tui_enter
+    _cl_load_summary; _cl_load_tab; _cl_build_view
+
+    while true; do
+        if [ "$_dirty" = "1" ]; then
+            _cl_render_full; _dirty=0
+        elif [ "$_prev_top" != "$_CL_TOP" ]; then
+            _cl_render_full
+        elif [ "$_prev_cur" != "$_CL_CUR" ]; then
+            _cl_render_delta "$_prev_cur" "$_CL_CUR"
+        fi
+        _prev_cur="$_CL_CUR"; _prev_top="$_CL_TOP"
+
+        _tui_read_key
+        _idx=""
+        [ "$_CL_VCNT" -gt 0 ] && _idx="${_CL_VIEW[$_CL_CUR]}"
+
+        case "$_TUI_K" in
+            QUIT|q|Q) break ;;
+            ESC)
+                if [ -n "$_CL_SEARCH" ]; then
+                    _CL_SEARCH=""; _CL_CUR=0; _CL_TOP=0; _cl_build_view; _dirty=1; _CL_MSG="✔ 검색 초기화"
+                else
+                    break
+                fi
+                ;;
+            UP|k)   [ "$_CL_CUR" -gt 0 ] && _CL_CUR=$((_CL_CUR - 1)) ;;
+            DOWN|j) [ "$_CL_CUR" -lt $((_CL_VCNT - 1)) ] && _CL_CUR=$((_CL_CUR + 1)) ;;
+            PGUP)   _CL_CUR=$((_CL_CUR - _TUI_LIST_MAX)); [ "$_CL_CUR" -lt 0 ] && _CL_CUR=0 ;;
+            PGDN)   _CL_CUR=$((_CL_CUR + _TUI_LIST_MAX)); [ "$_CL_CUR" -ge "$_CL_VCNT" ] && _CL_CUR=$((_CL_VCNT > 0 ? _CL_VCNT - 1 : 0)) ;;
+            HOME)   _CL_CUR=0 ;;
+            END)    _CL_CUR=$((_CL_VCNT > 0 ? _CL_VCNT - 1 : 0)) ;;
+            RIGHT|TAB) _CL_TAB=$((_CL_TAB % 5 + 1)); _CL_CUR=0; _CL_TOP=0; _cl_load_tab; _cl_build_view; _dirty=1 ;;
+            LEFT)      _CL_TAB=$(( (_CL_TAB + 3) % 5 + 1 )); _CL_CUR=0; _CL_TOP=0; _cl_load_tab; _cl_build_view; _dirty=1 ;;
+            1|2|3|4|5)
+                if [ "$_CL_TAB" != "$_TUI_K" ]; then
+                    _CL_TAB="$_TUI_K"; _CL_CUR=0; _CL_TOP=0; _cl_load_tab; _cl_build_view; _dirty=1
+                fi
+                ;;
+            /)
+                _tui_leave
+                _tui_p '검색어 입력 (빈 값=초기화): '
+                IFS= read -r _CL_SEARCH </dev/tty
+                _CL_CUR=0; _CL_TOP=0; _cl_build_view; _tui_enter; _dirty=1
+                ;;
+            r|R)
+                _tui_detect_env; _cl_load_summary; _cl_load_tab; _cl_build_view; _dirty=1
+                _CL_MSG="✔ 클라우드 리모트 및 원격 마운트 상태 새로고침 완료"
+                ;;
+            \?|h)
+                _tui_leave
+                _tui_p "${_TUI_HDR_ACC} ◈ Cloud · Rclone · Remote Mount Studio [clms] 도움말 \033[K${_TUI_RST}\n\n"
+                _tui_p "  ${_TUI_KEY}[공통]${_TUI_RST}  1-5/←→/Tab:탭이동  ↑↓/j/k:이동  /:검색  r:새로고침  q/ESC:종료\n\n"
+                _tui_p "  ${_TUI_KEY}[1:Remotes]${_TUI_RST}     Enter/l:lsd목록  a:용량(about)  m:원클릭마운트  c:복사  e:rclone config\n"
+                _tui_p "  ${_TUI_KEY}[2:NetMounts]${_TUI_RST}   Enter/o:폴더탐색  u:안전언마운트(lazy지원)  s:SSHFS마운트  n:NFS마운트\n"
+                _tui_p "  ${_TUI_KEY}[3:RcloneOps]${_TUI_RST}   rclone config/copy/sync/serve/캐시정리 원클릭 실행\n"
+                _tui_p "  ${_TUI_KEY}[4:FastTransfer]${_TUI_RST} starnfs·mount_drives·ncp/ncpr/ncpzip·Teldrive 관리\n"
+                _tui_p "  ${_TUI_KEY}[5:AllTools]${_TUI_RST}    [cl]/[cc]/[rclone]/[rclones]/[nfs]/[afs]/[smb]/[curlftps] 전체 메뉴\n"
+                _tui_pause; _tui_enter; _dirty=1
+                ;;
+            *)
+                [ -z "$_idx" ] && continue
+                _id="${_CL_ID[$_idx]}"; _meta="${_CL_META[$_idx]}"
+                IFS='|' read -r _m1 _m2 _m3 <<EOF
+$_meta
+EOF
+                case "$_CL_TAB" in
+                    1)
+                        case "$_TUI_K" in
+                            ENTER|l|L)
+                                if [ "$_m1" = "rem" ]; then
+                                    _tui_leave
+                                    printf '\033[1;36m◈ rclone lsd %s:/\033[0m\n\n' "$_m2"
+                                    rclone lsd "${_m2}:" 2>&1 | less -RX
+                                    _tui_enter; _dirty=1
+                                fi
+                                ;;
+                            a|A)
+                                if [ "$_m1" = "rem" ]; then
+                                    _tui_leave
+                                    printf '\033[1;36m◈ rclone about %s:\033[0m\n\n' "$_m2"
+                                    rclone about "${_m2}:" 2>&1
+                                    _tui_pause; _tui_enter; _dirty=1
+                                fi
+                                ;;
+                            m|M)
+                                if [ "$_m1" = "rem" ]; then
+                                    _tui_leave
+                                    local _mp=""
+                                    printf '마운트 경로 입력 [/mnt/%s]: ' "$_m2"
+                                    IFS= read -r _mp </dev/tty; [ -z "$_mp" ] && _mp="/mnt/${_m2}"
+                                    rclone_quick_mount "$_m2" "$_mp"
+                                    _cl_load_summary; _cl_load_tab; _cl_build_view
+                                    _CL_MSG="✔ 마운트 완료: ${_m2}: -> ${_mp}"
+                                    _tui_pause; _tui_enter; _dirty=1
+                                fi
+                                ;;
+                            c|C)
+                                if [ "$_m1" = "rem" ]; then
+                                    _tui_leave
+                                    local _src="" _dst=""
+                                    printf '원본 경로 (예: /backup 또는 %s:folder): ' "$_m2"
+                                    IFS= read -r _src </dev/tty
+                                    printf '대상 경로 (예: %s:backup 또는 /tmp/out): ' "$_m2"
+                                    IFS= read -r _dst </dev/tty
+                                    if [ -n "$_src" ] && [ -n "$_dst" ] && _tui_confirm "rclone copy ${_src} -> ${_dst} 실행할까요?"; then
+                                        rclone copy "$_src" "$_dst" --progress --transfers=8 2>&1
+                                        _CL_MSG="✔ rclone copy 완료"
+                                    fi
+                                    _tui_pause; _tui_enter; _dirty=1
+                                fi
+                                ;;
+                            e|E) _tui_leave; command -v rclone >/dev/null 2>&1 && rclone config || echo "rclone 미설치"; _cl_load_summary; _cl_load_tab; _cl_build_view; _tui_enter; _dirty=1 ;;
+                        esac
+                        ;;
+                    2)
+                        case "$_TUI_K" in
+                            ENTER|o|O)
+                                if [ "$_m1" = "mnt" ]; then
+                                    _tui_leave; declare -f explorer >/dev/null 2>&1 && explorer "$_m2" || ls -la "$_m2"; _tui_enter; _dirty=1
+                                fi
+                                ;;
+                            u|U)
+                                if [ "$_m1" = "mnt" ]; then
+                                    _tui_leave
+                                    if _tui_confirm "${_m2} (${_m3}) 마운트를 해제할까요?"; then
+                                        fusermount -u "$_m2" 2>/dev/null || umount "$_m2" 2>&1
+                                        if mountpoint -q "$_m2" 2>/dev/null && _tui_confirm "사용 중입니다. 강제 Lazy 언마운트(umount -l) 할까요?"; then
+                                            umount -l "$_m2" 2>&1
+                                        fi
+                                        _cl_load_summary; _cl_load_tab; _cl_build_view
+                                        _CL_MSG="✔ 언마운트 완료: ${_m2}"
+                                    fi
+                                    _tui_pause; _tui_enter; _dirty=1
+                                fi
+                                ;;
+                            s|S)
+                                _tui_leave
+                                local _rh="" _rp="" _lp=""
+                                printf 'SSHFS 원격지 (예: root@star.byus.net): '; IFS= read -r _rh </dev/tty
+                                printf '원격 경로 [/]: '; IFS= read -r _rp </dev/tty; [ -z "$_rp" ] && _rp="/"
+                                printf '로컬 마운트 경로 [/mnt/sshfs]: '; IFS= read -r _lp </dev/tty; [ -z "$_lp" ] && _lp="/mnt/sshfs"
+                                if [ -n "$_rh" ]; then
+                                    mkdir -p "$_lp" && sshfs "${_rh}:${_rp}" "$_lp" 2>&1
+                                    _cl_load_summary; _cl_load_tab; _cl_build_view
+                                    _CL_MSG="✔ SSHFS 마운트 시도 완료: ${_lp}"
+                                fi
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            n|N)
+                                _tui_leave
+                                local _ns="" _nl=""
+                                printf 'NFS 서버:경로 (예: 10.0.0.1:/backup): '; IFS= read -r _ns </dev/tty
+                                printf '로컬 마운트 경로 [/mnt/nfs]: '; IFS= read -r _nl </dev/tty; [ -z "$_nl" ] && _nl="/mnt/nfs"
+                                if [ -n "$_ns" ]; then
+                                    mkdir -p "$_nl" && mount -t nfs -o nolock "$_ns" "$_nl" 2>&1
+                                    _cl_load_summary; _cl_load_tab; _cl_build_view
+                                    _CL_MSG="✔ NFS 마운트 시도 완료: ${_nl}"
+                                fi
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                        esac
+                        ;;
+                    3)
+                        if [ "$_TUI_K" = "ENTER" ]; then
+                            _tui_leave
+                            case "$_id" in
+                                op:config)    rclone config ;;
+                                op:conf_edit) local _cf=$(_cl_find_rclone_conf); declare -f vi2 >/dev/null 2>&1 && vi2 "${_cf:-$HOME/.config/rclone/rclone.conf}" || vi "${_cf:-$HOME/.config/rclone/rclone.conf}" ;;
+                                op:copy)
+                                    local _s="" _d=""
+                                    printf '원본: '; IFS= read -r _s </dev/tty
+                                    printf '대상: '; IFS= read -r _d </dev/tty
+                                    [ -n "$_s" ] && [ -n "$_d" ] && rclone copy "$_s" "$_d" --progress --transfers=8
+                                    _tui_pause
+                                    ;;
+                                op:sync)
+                                    local _s="" _d=""
+                                    printf '원본: '; IFS= read -r _s </dev/tty
+                                    printf '대상 (주의: 대상의 여분 파일 삭제됨): '; IFS= read -r _d </dev/tty
+                                    if [ -n "$_s" ] && [ -n "$_d" ] && _tui_confirm "rclone sync ${_s} -> ${_d} 실행할까요?"; then
+                                        rclone sync "$_s" "$_d" --progress --transfers=8
+                                    fi
+                                    _tui_pause
+                                    ;;
+                                op:serve)
+                                    local _p="" _pt=""
+                                    printf '서빙할 리모트:경로 (예: gd_forsys02:/): '; IFS= read -r _p </dev/tty
+                                    printf '포트 [8080]: '; IFS= read -r _pt </dev/tty; [ -z "$_pt" ] && _pt="8080"
+                                    [ -n "$_p" ] && rclone serve http "$_p" --addr ":${_pt}"
+                                    _tui_pause
+                                    ;;
+                                op:cache_clr)
+                                    du -sh /tmp/rclone/Cache ~/.cache/rclone 2>/dev/null
+                                    if _tui_confirm "rclone VFS 캐시를 비울까요?"; then
+                                        rm -rf /tmp/rclone/Cache/* ~/.cache/rclone/vfs/* 2>/dev/null
+                                        echo "✔ 캐시 정리 완료"
+                                    fi
+                                    _tui_pause
+                                    ;;
+                                op:install)
+                                    if _tui_confirm "공식 스크립트로 rclone 을 설치/업데이트할까요?"; then
+                                        curl -fsSL https://rclone.org/install.sh | bash
+                                    fi
+                                    _tui_pause
+                                    ;;
+                            esac
+                            _cl_load_summary; _cl_load_tab; _cl_build_view; _tui_enter; _dirty=1
+                        fi
+                        ;;
+                    4)
+                        if [ "$_TUI_K" = "ENTER" ]; then
+                            case "$_id" in
+                                byus:*)
+                                    _tui_leave
+                                    local _act=""
+                                    printf '%s 인자 입력 (status / mount / umount / toggle) [status]: ' "$_m2"
+                                    IFS= read -r _act </dev/tty; [ -z "$_act" ] && _act="status"
+                                    "$_m2" "$_act" 2>&1
+                                    _tui_pause; _tui_enter
+                                    ;;
+                                fn:ncp|fn:ncpr|fn:ncpzip)
+                                    _tui_leave
+                                    local _fn="${_id#fn:}" _a1="" _a2="" _a3="" _a4=""
+                                    printf '호스트/원본(arg1): '; IFS= read -r _a1 </dev/tty
+                                    printf '경로(arg2): '; IFS= read -r _a2 </dev/tty
+                                    printf '대상경로(arg3): '; IFS= read -r _a3 </dev/tty
+                                    printf '포트 [22]: '; IFS= read -r _a4 </dev/tty; [ -z "$_a4" ] && _a4="22"
+                                    [ -n "$_a1" ] && [ -n "$_a2" ] && "$_fn" "$_a1" "$_a2" "$_a3" "$_a4"
+                                    _tui_pause; _tui_enter
+                                    ;;
+                                scut:*) _tui_run_scut "${_id#scut:}" ;;
+                            esac
+                            _cl_load_summary; _cl_load_tab; _cl_build_view; _dirty=1
+                        fi
+                        ;;
+                    5)
+                        if [ "$_TUI_K" = "ENTER" ]; then
+                            _tui_run_scut "${_id#scut:}"
+                            _cl_load_summary; _cl_load_tab; _cl_build_view; _dirty=1
+                        fi
+                        ;;
+                esac
+                ;;
+        esac
+        if [ "$_CL_CUR" -lt "$_CL_TOP" ]; then _CL_TOP="$_CL_CUR"
+        elif [ "$_CL_CUR" -ge $((_CL_TOP + _TUI_LIST_MAX)) ]; then _CL_TOP=$((_CL_CUR - _TUI_LIST_MAX + 1)); fi
+    done
+
+    tput cnorm 2>/dev/null; stty sane 2>/dev/null
+    [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+    printf '\n'
+}
+
+# ==============================================================================
+# 통합 SSH 북마크·키·터널링 스튜디오: ssms (SSH, Keys & Tunnels Studio)
+# - 5개 탭: [1]Hosts&Config [2]SSHKeys [3]Tunnels [4]SSHD&Sec [5]AllTools
+# - 공통 TUI 코어(_tui_*) + smartssh 3단계 자동네고 연동, Bash 2.05/3.x+ 호환
+# ==============================================================================
+
+_ss_add_row() {
+    _SS_ID[$_SS_TOT]="$1"
+    _SS_C1[$_SS_TOT]="$2"
+    _SS_C2[$_SS_TOT]="$3"
+    _SS_C3[$_SS_TOT]="$4"
+    _SS_ST[$_SS_TOT]="$5"
+    _SS_META[$_SS_TOT]="$6"
+    _SS_TOT=$((_SS_TOT + 1))
+}
+
+_ss_load_summary() {
+    local _hc=0 _kc=0 _ac=0 _tc=0 _sp="22"
+    [ -r "$HOME/.ssh/config" ] && _hc=$(awk 'tolower($1)=="host" && $2!="*"{c++} END{print c+0}' "$HOME/.ssh/config" 2>/dev/null)
+    _kc=$(ls -1 "$HOME/.ssh/"id_*.pub 2>/dev/null | wc -l | tr -d ' \r\n')
+    [ -r "$HOME/.ssh/authorized_keys" ] && _ac=$(grep -cvE '^[[:space:]]*(#|$)' "$HOME/.ssh/authorized_keys" 2>/dev/null || echo 0)
+    _tc=$(ps -ef 2>/dev/null | awk '/[s]sh / && /-[LRD][ ]/ {c++} END{print c+0}')
+    [ -r /etc/ssh/sshd_config ] && {
+        local _p=$(awk 'tolower($1)=="port"{print $2; exit}' /etc/ssh/sshd_config 2>/dev/null)
+        [ -n "$_p" ] && _sp="$_p"
+    }
+    _SS_SUM="Hosts:${_hc:-0}  Keys:${_kc:-0}  AuthKeys:${_ac:-0}  Tunnels:${_tc:-0}  SSHD:${_sp}"
+}
+
+_ss_load_tab() {
+    _SS_ID=(); _SS_C1=(); _SS_C2=(); _SS_C3=(); _SS_ST=(); _SS_META=()
+    _SS_TOT=0
+    local _tmp="/tmp/.go_ss_$$" _line _f
+    rm -f "$_tmp" 2>/dev/null
+
+    case "$_SS_TAB" in
+        1) # ~/.ssh/config + /etc/hosts + known_hosts
+            if [ -r "$HOME/.ssh/config" ]; then
+                awk '
+                    tolower($1)=="host" {
+                        if(h!="" && h!="*") printf "%s\t%s\t%s\t%s\n", h, (hn?hn:h), (pt?pt:"22"), (us?us:"root");
+                        h=$2; hn=""; pt=""; us=""; next
+                    }
+                    tolower($1)=="hostname" { hn=$2 }
+                    tolower($1)=="port"     { pt=$2 }
+                    tolower($1)=="user"     { us=$2 }
+                    END { if(h!="" && h!="*") printf "%s\t%s\t%s\t%s\n", h, (hn?hn:h), (pt?pt:"22"), (us?us:"root") }
+                ' "$HOME/.ssh/config" >"$_tmp" 2>/dev/null
+                while IFS=$'\t' read -r _h _hn _pt _us; do
+                    [ -z "$_h" ] && continue
+                    _ss_add_row "cfg:${_h}" "[CFG] ${_h}" "${_us}@${_hn}:${_pt}" "Enter:smartssh 접속 · [c]원격명령 · [d]키배포" "ok" "host|${_h}|${_pt}"
+                done < "$_tmp"
+            fi
+            if [ -r /etc/hosts ]; then
+                awk '!/^[ \t]*#/ && NF>=2 && $1 !~ /^(127\.|::1|fe00|ff0)/ {printf "%s\t%s\n",$2,$1}' /etc/hosts 2>/dev/null | head -n 40 >"$_tmp"
+                while IFS=$'\t' read -r _hn _ip; do
+                    [ -z "$_hn" ] && continue
+                    _ss_add_row "etc:${_hn}" "[HOSTS] ${_hn}" "$_ip" "Enter:smartssh ${_hn} · [c]원격명령 · [d]키배포" "info" "host|${_hn}|22"
+                done < "$_tmp"
+            fi
+            if [ -r "$HOME/.ssh/known_hosts" ]; then
+                awk '!/^\|/ && $1!="" {h=$1; sub(/,.*/,"",h); gsub(/[\[\]]/,"",h); if(!seen[h]++){print h}}' "$HOME/.ssh/known_hosts" 2>/dev/null | head -n 30 >"$_tmp"
+                while IFS= read -r _kh; do
+                    [ -z "$_kh" ] && continue
+                    local _kp="22" _khn="$_kh"
+                    case "$_kh" in *:*) _khn="${_kh%:*}"; _kp="${_kh##*:}" ;; esac
+                    _ss_add_row "kh:${_khn}" "[KNOWN] ${_khn}" "Port:${_kp}" "최근 접속 이력 ([Enter]접속)" "dim" "host|${_khn}|${_kp}"
+                done < "$_tmp"
+            fi
+            if [ "$_SS_TOT" -eq 0 ]; then
+                _ss_add_row "none" "(등록된 SSH 호스트 없음)" "-" "[n] 키로 새 호스트 접속 또는 [e] ~/.ssh/config 편집" "dim" "none||22"
+            fi
+            ;;
+
+        2) # SSH Keys & authorized_keys
+            if [ -d "$HOME/.ssh" ]; then
+                local _dp=$(stat -c '%a' "$HOME/.ssh" 2>/dev/null || echo "-")
+                local _dst="ok"
+                [ "$_dp" != "700" ] && [ "$_dp" != "-" ] && _dst="err"
+                _ss_add_row "dir:ssh" "[DIR] ~/.ssh" "권한:${_dp}" "$([ "$_dst" = "err" ] && echo '권한 경고! [p]키로 700/600 자동교정' || echo '권한 정상 (700)')" "$_dst" "dir|$HOME/.ssh|"
+                for _f in "$HOME/.ssh/"id_*; do
+                    [ -f "$_f" ] || continue
+                    local _bn=$(basename "$_f") _pm=$(stat -c '%a' "$_f" 2>/dev/null || echo "-") _kst="ok" _fp=""
+                    case "$_bn" in
+                        *.pub) _fp=$(ssh-keygen -lf "$_f" 2>/dev/null | awk '{print $1"b "$4" "$3}') ;;
+                        *)
+                            [ "$_pm" != "600" ] && [ "$_pm" != "400" ] && [ "$_pm" != "-" ] && _kst="err"
+                            _fp="Private Key (권한 600 권장)"
+                            ;;
+                    esac
+                    _ss_add_row "key:${_f}" "[KEY] ${_bn}" "권한:${_pm}" "${_fp:-SSH key}" "$_kst" "key|${_f}|"
+                done
+                if [ -r "$HOME/.ssh/authorized_keys" ]; then
+                    local _ai=0
+                    awk '!/^[ \t]*#/ && NF>=2 {printf "%s\t%s\n",$1,($3?$3:"no-comment")}' "$HOME/.ssh/authorized_keys" >"$_tmp" 2>/dev/null
+                    while IFS=$'\t' read -r _kt _kc; do
+                        _ai=$((_ai + 1))
+                        _ss_add_row "auth:${_ai}" "[AUTH #${_ai}] ${_kc}" "$_kt" "~/.ssh/authorized_keys ([e]편집)" "info" "auth|$HOME/.ssh/authorized_keys|"
+                    done < "$_tmp"
+                fi
+            fi
+            if [ "$_SS_TOT" -eq 0 ]; then
+                _ss_add_row "none" "(~/.ssh 키 없음)" "-" "[g] 키로 새 SSH 키(ed25519/rsa) 생성" "dim" "none||"
+            fi
+            ;;
+
+        3) # Active SSH Tunnels (-L / -R / -D)
+            ps -eo pid,user:10,args 2>/dev/null | awk '/[s]sh / && /-[LRD][ ]/ {pid=$1; usr=$2; $1=$2=""; sub(/^[ \t]+/,""); printf "%s\t%s\t%s\n",pid,usr,$0}' >"$_tmp"
+            while IFS=$'\t' read -r _pid _usr _cmd; do
+                [ -z "$_pid" ] && continue
+                local _tt="LOCAL(-L)"
+                case "$_cmd" in *-R*) _tt="REVERSE(-R)" ;; *-D*) _tt="SOCKS(-D)" ;; esac
+                _ss_add_row "tun:${_pid}" "[TUN] PID ${_pid} (${_usr})" "$_tt" "$_cmd ([K]종료)" "ok" "tun|${_pid}|"
+            done < "$_tmp"
+            if [ "$_SS_TOT" -eq 0 ]; then
+                _ss_add_row "none" "(활성 SSH 터널 없음)" "-" "[a] 키로 새 로컬(-L)/역터널(-R)/SOCKS(-D) 생성" "dim" "none||"
+            fi
+            ;;
+
+        4) # SSHD Config & Security Audit
+            if [ -r /etc/ssh/sshd_config ]; then
+                local _key _val
+                for _key in Port PermitRootLogin PasswordAuthentication PubkeyAuthentication MaxAuthTries AllowUsers; do
+                    _val=$(awk -v k="$_key" 'tolower($1)==tolower(k){$1=""; sub(/^[ \t]+/,""); v=$0} END{print (v?v:"(default)")}' /etc/ssh/sshd_config 2>/dev/null)
+                    local _cst="ok"
+                    [ "$_key" = "PasswordAuthentication" ] && [ "$_val" = "yes" ] && _cst="warn"
+                    [ "$_key" = "PermitRootLogin" ] && [ "$_val" = "yes" ] && _cst="warn"
+                    _ss_add_row "sshd:${_key}" "[SSHD] ${_key}" "$_val" "/etc/ssh/sshd_config ([e]편집 [t]문법검사 [R]재시작)" "$_cst" "sshd|${_key}|"
+                done
+            fi
+            local _alog=""
+            [ -r /var/log/auth.log ] && _alog="/var/log/auth.log"
+            [ -z "$_alog" ] && [ -r /var/log/secure ] && _alog="/var/log/secure"
+            if [ -n "$_alog" ]; then
+                tail -n 2000 "$_alog" 2>/dev/null | awk '/Failed password|Invalid user/{for(i=1;i<=NF;i++) if($i=="from") c[$(i+1)]++} END{for(ip in c) printf "%d\t%s\n",c[ip],ip}' | sort -rn | head -n 10 >"$_tmp"
+                while IFS=$'\t' read -r _cnt _ip; do
+                    [ -z "$_ip" ] && continue
+                    local _bst="warn"
+                    [ "$_cnt" -ge 20 ] && _bst="err"
+                    _ss_add_row "fail:${_ip}" "[FAIL IP] ${_ip}" "${_cnt}회 실패" "최근 SSH 인증 실패 감지 (${_alog})" "$_bst" "fail|${_ip}|"
+                done < "$_tmp"
+            fi
+            ;;
+
+        5) # AllTools
+            _ss_add_row "fn:smartssh" "smartssh - 3단계 자동네고 SSH 접속" "[go.sh]" "구형 CentOS4~최신 OpenSSH 10.x 자동 호환 접속" "ok" ""
+            _ss_add_row "fn:assh"     "assh - 비밀번호 자동 로그인 SSH" "[go.sh]" "비밀번호 전달 자동 접속 헬퍼" "info" ""
+            _ss_add_row "fn:qssh"     "qssh - 빠른 원격 명령/접속 헬퍼" "[go.sh]" "호스트 빠른 SSH 실행" "info" ""
+            _ss_add_row "fn:sshre"    "sshre - SSH 키/연결 재설정 헬퍼" "[go.sh]" "known_hosts 충돌 및 연결 복구" "warn" ""
+            _ss_add_row "scut:s"      "[s] ssh connect / id_rsa 전체 메뉴" "[go.env]" "기존 [s] SSH/SCP/키 관리 전체 명령" "dim" ""
+            _ss_add_row "scut:tn"     "[tn] 역터널링 / 터널링 메뉴" "[go.env]" "로컬/역터널/autossh 명령 모음" "dim" ""
+            _ss_add_row "scut:root"   "[root] 루트 로그인 설정 메뉴" "[go.env]" "sshd_config root 로그인 허용/차단" "dim" ""
+            _ss_add_row "scut:bear"   "[bear] Dropbear 경량 SSH 메뉴" "[go.env]" "비상용/보조 SSH 서버 관리" "dim" ""
+            _ss_add_row "scut:ban"    "[ban] Fail2ban 차단 관리 메뉴" "[go.env]" "SSH 브루트포스 자동 차단 관리" "dim" ""
+            ;;
+    esac
+    rm -f "$_tmp" 2>/dev/null
+}
+
+_ss_build_view() {
+    _SS_VIEW=(); _SS_VCNT=0
+    local _i=0 _q _hay
+    _q=$(printf '%s' "$_SS_SEARCH" | tr '[:upper:]' '[:lower:]')
+    while [ "$_i" -lt "$_SS_TOT" ]; do
+        if [ -z "$_q" ]; then
+            _SS_VIEW[$_SS_VCNT]="$_i"; _SS_VCNT=$((_SS_VCNT + 1))
+        else
+            _hay=$(printf '%s %s %s' "${_SS_C1[$_i]}" "${_SS_C2[$_i]}" "${_SS_C3[$_i]}" | tr '[:upper:]' '[:lower:]')
+            case "$_hay" in *"$_q"*) _SS_VIEW[$_SS_VCNT]="$_i"; _SS_VCNT=$((_SS_VCNT + 1)) ;; esac
+        fi
+        _i=$((_i + 1))
+    done
+    [ "$_SS_CUR" -ge "$_SS_VCNT" ] && _SS_CUR=$((_SS_VCNT > 0 ? _SS_VCNT - 1 : 0))
+    [ "$_SS_CUR" -lt 0 ] && _SS_CUR=0
+    if [ "$_SS_CUR" -lt "$_SS_TOP" ]; then _SS_TOP="$_SS_CUR"
+    elif [ "$_SS_CUR" -ge $((_SS_TOP + _TUI_LIST_MAX)) ]; then _SS_TOP=$((_SS_CUR - _TUI_LIST_MAX + 1)); fi
+    [ "$_SS_TOP" -lt 0 ] && _SS_TOP=0
+}
+
+_ss_render_row() {
+    local _vidx="$1" _sel="$2" _idx="${_SS_VIEW[$1]}"
+    local _c1 _c2 _c3 _st="${_SS_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 58))
+    [ "$_w3" -lt 18 ] && _w3=18
+    _tui_fit "${_SS_C1[$_idx]}" 28; _c1="$_TUI_FIT_OUT"
+    _tui_fit "${_SS_C2[$_idx]}" 24; _c2="$_TUI_FIT_OUT"
+    _tui_fit "${_SS_C3[$_idx]}" "$_w3"; _c3="$_TUI_FIT_OUT"
+    case "$_st" in
+        err)  _sc="$_TUI_ERR" ;;
+        warn) _sc="$_TUI_WARN" ;;
+        info) _sc="$_TUI_INFO" ;;
+        dim)  _sc="$_TUI_DIM" ;;
+    esac
+    if [ "$_sel" = "1" ]; then
+        _tui_p "${_TUI_SEL_BG} > %s  %s  %s\033[K${_TUI_RST}" "$_c1" "$_c2" "$_c3"
+    else
+        _tui_p "   \033[1;37m%s\033[0m  ${_sc}%s${_TUI_RST}  ${_TUI_DIM}%s${_TUI_RST}\033[K" "$_c1" "$_c2" "$_c3"
+    fi
+}
+
+_ss_render_full() {
+    printf '\033[H'
+    _tui_p "${_TUI_HDR_ACC} ◈ SSH Bookmarks · Keys · Tunnels Studio [ssms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}%s\033[K${_TUI_RST}\n" "$_TUI_HOST" "$_SS_SUM"
+    _tui_render_tabs "$_SS_TAB" "Hosts&Config" "SSHKeys" "Tunnels" "SSHD&Sec" "AllTools"
+    if [ -n "$_SS_SEARCH" ]; then
+        _tui_p "${_TUI_DIV}───${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_SS_SEARCH" "$_SS_VCNT" "${_TUI_DIV_LINE:0:40}"
+    else
+        _tui_p "${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_TUI_DIV_LINE"
+    fi
+    case "$_SS_TAB" in
+        1) _tui_p "${_TUI_COL_HDR}   %-28s  %-24s  %s${_TUI_RST}\033[K\n" "HOST ALIAS / NAME" "TARGET / PORT" "ACTIONS" ;;
+        2) _tui_p "${_TUI_COL_HDR}   %-28s  %-24s  %s${_TUI_RST}\033[K\n" "KEY / AUTH ENTRY" "PERM / TYPE" "FINGERPRINT / STATUS" ;;
+        3) _tui_p "${_TUI_COL_HDR}   %-28s  %-24s  %s${_TUI_RST}\033[K\n" "TUNNEL PID" "MODE" "COMMAND" ;;
+        4) _tui_p "${_TUI_COL_HDR}   %-28s  %-24s  %s${_TUI_RST}\033[K\n" "SSHD SETTING / FAIL IP" "VALUE / HITS" "DETAILS" ;;
+        5) _tui_p "${_TUI_COL_HDR}   %-28s  %-24s  %s${_TUI_RST}\033[K\n" "TOOL / MENU" "TYPE" "DESCRIPTION" ;;
+    esac
+    local _r=0 _vi
+    while [ "$_r" -lt "$_TUI_LIST_MAX" ]; do
+        _vi=$((_SS_TOP + _r))
+        if [ "$_vi" -lt "$_SS_VCNT" ]; then
+            if [ "$_vi" -eq "$_SS_CUR" ]; then _ss_render_row "$_vi" 1; else _ss_render_row "$_vi" 0; fi
+            printf '\n'
+        else
+            printf '\033[K\n'
+        fi
+        _r=$((_r + 1))
+    done
+    _tui_p "${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_TUI_DIV_LINE"
+    case "$_SS_TAB" in
+        1) _tui_p "${_TUI_KEY}[Enter]${_TUI_RST}smartssh접속 ${_TUI_KEY}[c]${_TUI_RST}원격명령 ${_TUI_KEY}[d]${_TUI_RST}공개키배포 ${_TUI_KEY}[n]${_TUI_RST}새호스트 ${_TUI_KEY}[e]${_TUI_RST}config편집 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        2) _tui_p "${_TUI_KEY}[Enter/i]${_TUI_RST}키상세/공개키 ${_TUI_KEY}[g]${_TUI_RST}키생성 ${_TUI_KEY}[p]${_TUI_RST}권한교정(700/600) ${_TUI_KEY}[e]${_TUI_RST}authorized_keys편집 ${_TUI_KEY}[b]${_TUI_RST}키백업 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        3) _tui_p "${_TUI_KEY}[a]${_TUI_RST}새터널생성(-L/-R/-D) ${_TUI_KEY}[K]${_TUI_RST}터널종료 ${_TUI_KEY}[t]${_TUI_RST}[tn]터널메뉴 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        4) _tui_p "${_TUI_KEY}[e]${_TUI_RST}sshd_config편집 ${_TUI_KEY}[t]${_TUI_RST}sshd-t검증 ${_TUI_KEY}[R]${_TUI_RST}sshd안전재시작 ${_TUI_KEY}[k]${_TUI_RST}known_hosts제거 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        5) _tui_p "${_TUI_KEY}[Enter]${_TUI_RST}선택 도구/메뉴 실행  ${_TUI_KEY}[1-5/←→/Tab]${_TUI_RST}탭이동  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+    esac
+    _tui_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_SS_MSG:-}"
+}
+
+_ss_render_delta() {
+    local _old="$1" _new="$2" _row
+    if [ "$_old" -ge "$_SS_TOP" ] && [ "$_old" -lt $((_SS_TOP + _TUI_LIST_MAX)) ]; then
+        _row=$((5 + _old - _SS_TOP))
+        printf '\033[%d;1H' "$_row"; _ss_render_row "$_old" 0
+    fi
+    if [ "$_new" -ge "$_SS_TOP" ] && [ "$_new" -lt $((_SS_TOP + _TUI_LIST_MAX)) ]; then
+        _row=$((5 + _new - _SS_TOP))
+        printf '\033[%d;1H' "$_row"; _ss_render_row "$_new" 1
+    fi
+}
+
+ssms() {
+    _tui_detect_env
+    _SS_TAB=1; _SS_CUR=0; _SS_TOP=0; _SS_SEARCH=""; _SS_MSG="✔ SSH Bookmarks · Keys · Tunnels Studio 준비 완료 ([1-5] 탭, ? 도움말)"
+    local _old_trap=$(trap -p INT) _dirty=1 _prev_cur=0 _prev_top=0 _idx _id _meta _m1 _m2 _m3
+    trap '_tui_leave; printf "\n"; return 0' INT
+    _tui_enter
+    _ss_load_summary; _ss_load_tab; _ss_build_view
+
+    while true; do
+        if [ "$_dirty" = "1" ]; then
+            _ss_render_full; _dirty=0
+        elif [ "$_prev_top" != "$_SS_TOP" ]; then
+            _ss_render_full
+        elif [ "$_prev_cur" != "$_SS_CUR" ]; then
+            _ss_render_delta "$_prev_cur" "$_SS_CUR"
+        fi
+        _prev_cur="$_SS_CUR"; _prev_top="$_SS_TOP"
+
+        _tui_read_key
+        _idx=""
+        [ "$_SS_VCNT" -gt 0 ] && _idx="${_SS_VIEW[$_SS_CUR]}"
+
+        case "$_TUI_K" in
+            QUIT|q|Q) break ;;
+            ESC)
+                if [ -n "$_SS_SEARCH" ]; then
+                    _SS_SEARCH=""; _SS_CUR=0; _SS_TOP=0; _ss_build_view; _dirty=1; _SS_MSG="✔ 검색 초기화"
+                else
+                    break
+                fi
+                ;;
+            UP|k)   [ "$_SS_CUR" -gt 0 ] && _SS_CUR=$((_SS_CUR - 1)) ;;
+            DOWN|j) [ "$_SS_CUR" -lt $((_SS_VCNT - 1)) ] && _SS_CUR=$((_SS_CUR + 1)) ;;
+            PGUP)   _SS_CUR=$((_SS_CUR - _TUI_LIST_MAX)); [ "$_SS_CUR" -lt 0 ] && _SS_CUR=0 ;;
+            PGDN)   _SS_CUR=$((_SS_CUR + _TUI_LIST_MAX)); [ "$_SS_CUR" -ge "$_SS_VCNT" ] && _SS_CUR=$((_SS_VCNT > 0 ? _SS_VCNT - 1 : 0)) ;;
+            HOME)   _SS_CUR=0 ;;
+            END)    _SS_CUR=$((_SS_VCNT > 0 ? _SS_VCNT - 1 : 0)) ;;
+            RIGHT|TAB) _SS_TAB=$((_SS_TAB % 5 + 1)); _SS_CUR=0; _SS_TOP=0; _ss_load_tab; _ss_build_view; _dirty=1 ;;
+            LEFT)      _SS_TAB=$(( (_SS_TAB + 3) % 5 + 1 )); _SS_CUR=0; _SS_TOP=0; _ss_load_tab; _ss_build_view; _dirty=1 ;;
+            1|2|3|4|5)
+                if [ "$_SS_TAB" != "$_TUI_K" ]; then
+                    _SS_TAB="$_TUI_K"; _SS_CUR=0; _SS_TOP=0; _ss_load_tab; _ss_build_view; _dirty=1
+                fi
+                ;;
+            /)
+                _tui_leave
+                _tui_p '검색어 입력 (빈 값=초기화): '
+                IFS= read -r _SS_SEARCH </dev/tty
+                _SS_CUR=0; _SS_TOP=0; _ss_build_view; _tui_enter; _dirty=1
+                ;;
+            r)
+                _tui_detect_env; _ss_load_summary; _ss_load_tab; _ss_build_view; _dirty=1
+                _SS_MSG="✔ SSH 호스트·키·터널·보안 현황 새로고침 완료"
+                ;;
+            \?|h)
+                _tui_leave
+                _tui_p "${_TUI_HDR_ACC} ◈ SSH Bookmarks · Keys · Tunnels Studio [ssms] 도움말 \033[K${_TUI_RST}\n\n"
+                _tui_p "  ${_TUI_KEY}[공통]${_TUI_RST}  1-5/←→/Tab:탭이동  ↑↓/j/k:이동  /:검색  r:새로고침  q/ESC:종료\n\n"
+                _tui_p "  ${_TUI_KEY}[1:Hosts&Config]${_TUI_RST} Enter:smartssh접속  c:원격명령  d:공개키배포  n:새호스트  e:~/.ssh/config\n"
+                _tui_p "  ${_TUI_KEY}[2:SSHKeys]${_TUI_RST}      Enter/i:키상세  g:새키생성  p:권한교정(700/600)  e:authorized_keys  b:백업\n"
+                _tui_p "  ${_TUI_KEY}[3:Tunnels]${_TUI_RST}      a:터널생성(-L/-R/-D)  K:터널종료  t:[tn]메뉴\n"
+                _tui_p "  ${_TUI_KEY}[4:SSHD&Sec]${_TUI_RST}     e:sshd_config  t:sshd -t검증  R:sshd안전재시작  k:known_hosts제거\n"
+                _tui_p "  ${_TUI_KEY}[5:AllTools]${_TUI_RST}     smartssh·assh·qssh·sshre·[s]/[tn]/[root]/[bear]/[ban]\n"
+                _tui_pause; _tui_enter; _dirty=1
+                ;;
+            *)
+                [ -z "$_idx" ] && continue
+                _id="${_SS_ID[$_idx]}"; _meta="${_SS_META[$_idx]}"
+                IFS='|' read -r _m1 _m2 _m3 <<EOF
+$_meta
+EOF
+                case "$_SS_TAB" in
+                    1)
+                        case "$_TUI_K" in
+                            ENTER)
+                                if [ "$_m1" = "host" ]; then
+                                    _tui_leave
+                                    declare -f smartssh >/dev/null 2>&1 && smartssh "$_m2" -p "${_m3:-22}" || ssh -p "${_m3:-22}" "$_m2"
+                                    _tui_enter; _dirty=1
+                                fi
+                                ;;
+                            c|C)
+                                if [ "$_m1" = "host" ]; then
+                                    _tui_leave
+                                    local _rcmd=""
+                                    printf '%s 원격 실행 명령 입력: ' "$_m2"
+                                    IFS= read -r _rcmd </dev/tty
+                                    [ -n "$_rcmd" ] && { declare -f smartssh >/dev/null 2>&1 && smartssh "$_m2" -p "${_m3:-22}" "$_rcmd" || ssh -p "${_m3:-22}" "$_m2" "$_rcmd"; }
+                                    _tui_pause; _tui_enter; _dirty=1
+                                fi
+                                ;;
+                            d|D)
+                                if [ "$_m1" = "host" ]; then
+                                    _tui_leave
+                                    if _tui_confirm "${_m2} (Port ${_m3:-22}) 에 로컬 공개키를 배포(ssh-copy-id)할까요?"; then
+                                        ssh-copy-id -p "${_m3:-22}" "$_m2" 2>&1
+                                    fi
+                                    _tui_pause; _tui_enter; _dirty=1
+                                fi
+                                ;;
+                            n|N)
+                                _tui_leave
+                                local _nh="" _np=""
+                                printf '접속 호스트 (예: root@star.byus.net): '; IFS= read -r _nh </dev/tty
+                                printf '포트 [22]: '; IFS= read -r _np </dev/tty; [ -z "$_np" ] && _np="22"
+                                [ -n "$_nh" ] && { declare -f smartssh >/dev/null 2>&1 && smartssh "$_nh" -p "$_np" || ssh -p "$_np" "$_nh"; }
+                                _ss_load_summary; _ss_load_tab; _ss_build_view; _tui_enter; _dirty=1
+                                ;;
+                            e|E)
+                                _tui_leave
+                                mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
+                                declare -f vi2 >/dev/null 2>&1 && vi2 "$HOME/.ssh/config" || vi "$HOME/.ssh/config"
+                                _ss_load_summary; _ss_load_tab; _ss_build_view; _tui_enter; _dirty=1
+                                ;;
+                        esac
+                        ;;
+                    2)
+                        case "$_TUI_K" in
+                            ENTER|i|I)
+                                if [ "$_m1" = "key" ]; then
+                                    _tui_leave
+                                    printf '\033[1;36m◈ SSH 키 정보: %s\033[0m\n\n' "$_m2"
+                                    ssh-keygen -lf "$_m2" 2>&1
+                                    case "$_m2" in *.pub) printf '\n--- 공개키 내용 ---\n'; cat "$_m2" ;; esac
+                                    _tui_pause; _tui_enter; _dirty=1
+                                fi
+                                ;;
+                            g|G)
+                                _tui_leave
+                                local _kt=""
+                                printf '생성할 키 종류 선택 [1=ed25519(권장) / 2=rsa2048(구형호환)]: '
+                                IFS= read -r _kt </dev/tty
+                                mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
+                                if [ "$_kt" = "2" ]; then
+                                    ssh-keygen -t rsa -b 2048 -f "$HOME/.ssh/id_rsa"
+                                elif [ "$_kt" = "1" ]; then
+                                    ssh-keygen -t ed25519 -f "$HOME/.ssh/id_ed25519"
+                                fi
+                                _ss_load_summary; _ss_load_tab; _ss_build_view; _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            p|P)
+                                _tui_leave
+                                chmod 700 "$HOME/.ssh" 2>/dev/null
+                                chmod 600 "$HOME/.ssh/id_"* "$HOME/.ssh/authorized_keys" "$HOME/.ssh/config" 2>/dev/null
+                                chmod 644 "$HOME/.ssh/"*.pub 2>/dev/null
+                                echo "✔ ~/.ssh 권한 교정 완료 (dir:700, private/auth:600, pub:644)"
+                                _ss_load_tab; _ss_build_view; _SS_MSG="✔ SSH 키 권한 자동 교정 완료"
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            e|E) _tui_leave; declare -f vi2 >/dev/null 2>&1 && vi2 "$HOME/.ssh/authorized_keys" || vi "$HOME/.ssh/authorized_keys"; _ss_load_summary; _ss_load_tab; _ss_build_view; _tui_enter; _dirty=1 ;;
+                            b|B) _tui_leave; declare -f rbackup >/dev/null 2>&1 && rbackup "$HOME/.ssh/id_rsa" "$HOME/.ssh/id_rsa.pub" "$HOME/.ssh/id_ed25519" "$HOME/.ssh/authorized_keys" 2>&1; _tui_pause; _tui_enter; _dirty=1 ;;
+                        esac
+                        ;;
+                    3)
+                        case "$_TUI_K" in
+                            a|A)
+                                _tui_leave
+                                local _tm="" _spec="" _th=""
+                                printf '터널 방식 [L=로컬포워딩 / R=역터널 / D=SOCKS5]: '; IFS= read -r _tm </dev/tty
+                                printf '대상 SSH 호스트 (예: root@blue.byus.net): '; IFS= read -r _th </dev/tty
+                                case "$_tm" in
+                                    L|l) printf '스펙 (예: 8080:127.0.0.1:80): '; IFS= read -r _spec </dev/tty; [ -n "$_spec" ] && [ -n "$_th" ] && ssh -fN -L "$_spec" "$_th" ;;
+                                    R|r) printf '스펙 (예: 9022:127.0.0.1:22): '; IFS= read -r _spec </dev/tty; [ -n "$_spec" ] && [ -n "$_th" ] && ssh -fN -R "$_spec" "$_th" ;;
+                                    D|d) printf '로컬 SOCKS 포트 (예: 1080): '; IFS= read -r _spec </dev/tty; [ -n "$_spec" ] && [ -n "$_th" ] && ssh -fN -D "$_spec" "$_th" ;;
+                                esac
+                                _ss_load_summary; _ss_load_tab; _ss_build_view; _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            K)
+                                if [ "$_m1" = "tun" ]; then
+                                    _tui_leave
+                                    if _tui_confirm "SSH 터널 PID ${_m2} 를 종료할까요?"; then
+                                        kill "$_m2" 2>&1
+                                        _ss_load_summary; _ss_load_tab; _ss_build_view
+                                        _SS_MSG="✔ SSH 터널 종료 완료: PID ${_m2}"
+                                    fi
+                                    _tui_pause; _tui_enter; _dirty=1
+                                fi
+                                ;;
+                            t|T) _tui_run_scut "tn"; _ss_load_summary; _ss_load_tab; _ss_build_view; _dirty=1 ;;
+                        esac
+                        ;;
+                    4)
+                        case "$_TUI_K" in
+                            e|E) _tui_leave; declare -f vi2 >/dev/null 2>&1 && vi2 /etc/ssh/sshd_config || vi /etc/ssh/sshd_config; _ss_load_summary; _ss_load_tab; _ss_build_view; _tui_enter; _dirty=1 ;;
+                            t|T) _tui_leave; sshd -t 2>&1 && echo "✔ sshd_config 문법 정상!" || echo "❌ 문법 오류 발견"; _tui_pause; _tui_enter; _dirty=1 ;;
+                            R)
+                                _tui_leave
+                                if sshd -t 2>&1; then
+                                    if _tui_confirm "sshd -t 통과! sshd 서비스를 안전하게 reload/restart 할까요?"; then
+                                        systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null || service sshd reload 2>/dev/null || service ssh reload 2>/dev/null
+                                        _SS_MSG="✔ sshd 안전 리로드 완료"
+                                    fi
+                                else
+                                    echo "⛔ sshd -t 실패로 재시작을 중단했습니다!"
+                                fi
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            k|K)
+                                _tui_leave
+                                local _rh=""
+                                printf 'known_hosts 에서 제거할 호스트/IP 입력: '; IFS= read -r _rh </dev/tty
+                                [ -n "$_rh" ] && ssh-keygen -R "$_rh" 2>&1
+                                _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                        esac
+                        ;;
+                    5)
+                        if [ "$_TUI_K" = "ENTER" ]; then
+                            case "$_id" in
+                                fn:smartssh|fn:assh|fn:qssh|fn:sshre)
+                                    _tui_leave
+                                    local _fn="${_id#fn:}" _h=""
+                                    printf '%s 대상 호스트 입력: ' "$_fn"; IFS= read -r _h </dev/tty
+                                    [ -n "$_h" ] && "$_fn" "$_h"
+                                    _tui_pause; _tui_enter
+                                    ;;
+                                scut:*) _tui_run_scut "${_id#scut:}" ;;
+                            esac
+                            _ss_load_summary; _ss_load_tab; _ss_build_view; _dirty=1
+                        fi
+                        ;;
+                esac
+                ;;
+        esac
+        if [ "$_SS_CUR" -lt "$_SS_TOP" ]; then _SS_TOP="$_SS_CUR"
+        elif [ "$_SS_CUR" -ge $((_SS_TOP + _TUI_LIST_MAX)) ]; then _SS_TOP=$((_SS_CUR - _TUI_LIST_MAX + 1)); fi
+    done
+
+    tput cnorm 2>/dev/null; stty sane 2>/dev/null
+    [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+    printf '\n'
+}
+
+# ==============================================================================
+# 통합 Podman & PHP4 레거시 스튜디오: pdms (Podman, Quadlet & PHP4 Studio)
+# - 5개 탭: [1]Containers [2]Images [3]Pods&Net [4]Vol&Quadlet [5]AllTools(+pdphp4)
+# - 공통 TUI 코어(_tui_*) 적용, Bash 2.05/3.x+ & EUC-KR/UTF-8 완벽 호환
+# ==============================================================================
+
+_pd_add_row() {
+    _PD_ID[$_PD_TOT]="$1"
+    _PD_C1[$_PD_TOT]="$2"
+    _PD_C2[$_PD_TOT]="$3"
+    _PD_C3[$_PD_TOT]="$4"
+    _PD_ST[$_PD_TOT]="$5"
+    _PD_META[$_PD_TOT]="$6"
+    _PD_TOT=$((_PD_TOT + 1))
+}
+
+_pd_load_summary() {
+    if ! command -v podman >/dev/null 2>&1; then
+        _PD_SUM="Podman:미설치 ([5]AllTools -> [pdi] 설치)"
+        return 0
+    fi
+    local _run _all _img _pod
+    _run=$(podman ps -q 2>/dev/null | wc -l | tr -d ' \r\n')
+    _all=$(podman ps -aq 2>/dev/null | wc -l | tr -d ' \r\n')
+    _img=$(podman images -q 2>/dev/null | wc -l | tr -d ' \r\n')
+    _pod=$(podman pod ls -q 2>/dev/null | wc -l | tr -d ' \r\n')
+    _PD_SUM="Run:${_run:-0}/${_all:-0}  Images:${_img:-0}  Pods:${_pod:-0}"
+}
+
+_pd_load_tab() {
+    _PD_ID=(); _PD_C1=(); _PD_C2=(); _PD_C3=(); _PD_ST=(); _PD_META=()
+    _PD_TOT=0
+    local _tmp="/tmp/.go_pd_$$" _f
+    rm -f "$_tmp" 2>/dev/null
+    if ! command -v podman >/dev/null 2>&1 && [ "$_PD_TAB" != "5" ]; then
+        _pd_add_row "none" "(Podman 미설치)" "OFF" "[5]AllTools 에서 [pdi] 설치 메뉴를 실행하세요" "dim" "none||"
+        return 0
+    fi
+    case "$_PD_TAB" in
+        1) # Containers
+            podman ps -a --format '{{.ID}}|{{.Names}}|{{.Status}}|{{.Image}}|{{.Ports}}' 2>/dev/null >"$_tmp"
+            while IFS='|' read -r _cid _cnm _cst _cimg _cpt; do
+                [ -z "$_cid" ] && continue
+                local _st="dim"
+                case "$_cst" in Up*) _st="ok" ;; Exited\ \(0\)*) _st="info" ;; *) _st="warn" ;; esac
+                _pd_add_row "ct:${_cid}" "${_cnm} (${_cid:0:8})" "$_cst" "${_cimg} ${_cpt}" "$_st" "ct|${_cid}|${_cnm}"
+            done < "$_tmp"
+            [ "$_PD_TOT" -eq 0 ] && _pd_add_row "none" "(Podman 컨테이너 없음)" "-" "[5]AllTools 에서 실행/생성 가능" "dim" "none||"
+            ;;
+        2) # Images
+            podman images --format '{{.ID}}|{{.Repository}}:{{.Tag}}|{{.Size}}|{{.CreatedSince}}' 2>/dev/null >"$_tmp"
+            while IFS='|' read -r _iid _irep _isz _icr; do
+                [ -z "$_iid" ] && continue
+                _pd_add_row "img:${_iid}" "$_irep" "$_isz" "ID:${_iid:0:12} Created:${_icr}" "info" "img|${_iid}|${_irep}"
+            done < "$_tmp"
+            [ "$_PD_TOT" -eq 0 ] && _pd_add_row "none" "(Podman 이미지 없음)" "-" "[p] 키로 이미지 pull 가능" "dim" "none||"
+            ;;
+        3) # Pods & Networks
+            podman pod ls --format '{{.ID}}|{{.Name}}|{{.Status}}|{{.NumberOfContainers}}' 2>/dev/null >"$_tmp"
+            while IFS='|' read -r _pid _pnm _pst _pcnt; do
+                [ -z "$_pid" ] && continue
+                local _st="info"; [ "$_pst" = "Running" ] && _st="ok"
+                _pd_add_row "pod:${_pid}" "[POD] ${_pnm}" "${_pst} (${_pcnt}CT)" "ID:${_pid:0:12}" "$_st" "pod|${_pid}|${_pnm}"
+            done < "$_tmp"
+            podman network ls --format '{{.Name}}|{{.Driver}}' 2>/dev/null >"$_tmp"
+            while IFS='|' read -r _nnm _ndrv; do
+                [ -z "$_nnm" ] && continue
+                _pd_add_row "net:${_nnm}" "[NET] ${_nnm}" "$_ndrv" "Podman 네트워크" "dim" "net|${_nnm}|"
+            done < "$_tmp"
+            ;;
+        4) # Volumes & Quadlet
+            podman volume ls --format '{{.Name}}|{{.Driver}}' 2>/dev/null >"$_tmp"
+            while IFS='|' read -r _vnm _vdrv; do
+                [ -z "$_vnm" ] && continue
+                _pd_add_row "vol:${_vnm}" "[VOL] ${_vnm}" "$_vdrv" "Podman 볼륨" "info" "vol|${_vnm}|"
+            done < "$_tmp"
+            for _f in /etc/containers/systemd/*.container /etc/containers/systemd/*.kube "$HOME/.config/containers/systemd/"*.container; do
+                [ -f "$_f" ] || continue
+                _pd_add_row "quad:${_f}" "[QUADLET] $(basename "$_f")" "SYSTEMD" "${_f} ([Enter]vi2 편집)" "ok" "quad|${_f}|"
+            done
+            [ "$_PD_TOT" -eq 0 ] && _pd_add_row "none" "(볼륨 / Quadlet 없음)" "-" "[5]AllTools -> [pdc] Quadlet 가이드 참고" "dim" "none||"
+            ;;
+        5) # AllTools (+pdphp4)
+            _pd_add_row "fn:stats"        "podman stats --no-stream (실시간 리소스)" "[모니터]" "컨테이너별 CPU/MEM/NET 사용량 조회" "ok" ""
+            _pd_add_row "fn:prune"        "podman system prune (미사용 자원 정리)" "[정리]" "중지 컨테이너·댕글링 이미지/네트워크 정리" "warn" ""
+            _pd_add_row "scut:pdphp4"     "[pdphp4] Podman PHP 4 레거시 격리 호스팅" "[BYUS특화]" "AlmaLinux 9 PHP4 컨테이너 빌드·포트프록시 가이드" "ok" ""
+            _pd_add_row "scut:pdi"        "[pdi] Podman 설치 / 리셋" "[go.env]" "Podman·Compose 설치 및 초기화" "info" ""
+            _pd_add_row "scut:pdp"        "[pdp] Podman ps / 라이프사이클" "[go.env]" "컨테이너 제어 명령 모음" "dim" ""
+            _pd_add_row "scut:pdr"        "[pdr] Podman run 실행 예제" "[go.env]" "포트·볼륨·환경변수 run 스니펫" "dim" ""
+            _pd_add_row "scut:pdc"        "[pdc] Podman Compose / Quadlet" "[go.env]" "systemd Quadlet 및 Compose 관리" "dim" ""
+            _pd_add_row "scut:flow_podman_basic" "[flow_podman_basic] Podman 기본 가이드" "[가이드]" "단계별 기본 운영 매뉴얼" "dim" ""
+            ;;
+    esac
+    rm -f "$_tmp" 2>/dev/null
+}
+
+_pd_build_view() {
+    _PD_VIEW=(); _PD_VCNT=0
+    local _i=0 _q _hay
+    _q=$(printf '%s' "$_PD_SEARCH" | tr '[:upper:]' '[:lower:]')
+    while [ "$_i" -lt "$_PD_TOT" ]; do
+        if [ -z "$_q" ]; then
+            _PD_VIEW[$_PD_VCNT]="$_i"; _PD_VCNT=$((_PD_VCNT + 1))
+        else
+            _hay=$(printf '%s %s %s' "${_PD_C1[$_i]}" "${_PD_C2[$_i]}" "${_PD_C3[$_i]}" | tr '[:upper:]' '[:lower:]')
+            case "$_hay" in *"$_q"*) _PD_VIEW[$_PD_VCNT]="$_i"; _PD_VCNT=$((_PD_VCNT + 1)) ;; esac
+        fi
+        _i=$((_i + 1))
+    done
+    [ "$_PD_CUR" -ge "$_PD_VCNT" ] && _PD_CUR=$((_PD_VCNT > 0 ? _PD_VCNT - 1 : 0))
+    [ "$_PD_CUR" -lt 0 ] && _PD_CUR=0
+    if [ "$_PD_CUR" -lt "$_PD_TOP" ]; then _PD_TOP="$_PD_CUR"
+    elif [ "$_PD_CUR" -ge $((_PD_TOP + _TUI_LIST_MAX)) ]; then _PD_TOP=$((_PD_CUR - _TUI_LIST_MAX + 1)); fi
+    [ "$_PD_TOP" -lt 0 ] && _PD_TOP=0
+}
+
+_pd_render_row() {
+    local _vidx="$1" _sel="$2" _idx="${_PD_VIEW[$1]}"
+    local _c1 _c2 _c3 _st="${_PD_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 58))
+    [ "$_w3" -lt 18 ] && _w3=18
+    _tui_fit "${_PD_C1[$_idx]}" 28; _c1="$_TUI_FIT_OUT"
+    _tui_fit "${_PD_C2[$_idx]}" 24; _c2="$_TUI_FIT_OUT"
+    _tui_fit "${_PD_C3[$_idx]}" "$_w3"; _c3="$_TUI_FIT_OUT"
+    case "$_st" in err) _sc="$_TUI_ERR" ;; warn) _sc="$_TUI_WARN" ;; info) _sc="$_TUI_INFO" ;; dim) _sc="$_TUI_DIM" ;; esac
+    if [ "$_sel" = "1" ]; then
+        _tui_p "${_TUI_SEL_BG} > %s  %s  %s\033[K${_TUI_RST}" "$_c1" "$_c2" "$_c3"
+    else
+        _tui_p "   \033[1;37m%s\033[0m  ${_sc}%s${_TUI_RST}  ${_TUI_DIM}%s${_TUI_RST}\033[K" "$_c1" "$_c2" "$_c3"
+    fi
+}
+
+_pd_render_full() {
+    printf '\033[H'
+    _tui_p "${_TUI_HDR_ACC} ◈ Podman · Quadlet · PHP4 Legacy Studio [pdms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}%s\033[K${_TUI_RST}\n" "$_TUI_HOST" "$_PD_SUM"
+    _tui_render_tabs "$_PD_TAB" "Containers" "Images" "Pods&Net" "Vol&Quadlet" "AllTools"
+    _tui_p "${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_TUI_DIV_LINE"
+    _tui_p "${_TUI_COL_HDR}   %-28s  %-24s  %s${_TUI_RST}\033[K\n" "NAME / ID" "STATUS / SIZE" "IMAGE / PORTS / INFO"
+    local _r=0 _vi
+    while [ "$_r" -lt "$_TUI_LIST_MAX" ]; do
+        _vi=$((_PD_TOP + _r))
+        if [ "$_vi" -lt "$_PD_VCNT" ]; then
+            if [ "$_vi" -eq "$_PD_CUR" ]; then _pd_render_row "$_vi" 1; else _pd_render_row "$_vi" 0; fi
+            printf '\n'
+        else printf '\033[K\n'; fi
+        _r=$((_r + 1))
+    done
+    _tui_p "${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_TUI_DIV_LINE"
+    case "$_PD_TAB" in
+        1) _tui_p "${_TUI_KEY}[Enter/l]${_TUI_RST}로그 ${_TUI_KEY}[s]${_TUI_RST}시작/중지 ${_TUI_KEY}[R]${_TUI_RST}재시작 ${_TUI_KEY}[x]${_TUI_RST}셸접속(exec) ${_TUI_KEY}[D]${_TUI_RST}삭제 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        2) _tui_p "${_TUI_KEY}[p]${_TUI_RST}이미지Pull ${_TUI_KEY}[D]${_TUI_RST}이미지삭제 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+        *) _tui_p "${_TUI_KEY}[Enter]${_TUI_RST}실행/편집  ${_TUI_KEY}[1-5/←→/Tab]${_TUI_RST}탭이동  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[r]${_TUI_RST}갱신  ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n" ;;
+    esac
+    _tui_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_PD_MSG:-}"
+}
+
+_pd_render_delta() {
+    local _old="$1" _new="$2" _row
+    if [ "$_old" -ge "$_PD_TOP" ] && [ "$_old" -lt $((_PD_TOP + _TUI_LIST_MAX)) ]; then
+        _row=$((5 + _old - _PD_TOP)); printf '\033[%d;1H' "$_row"; _pd_render_row "$_old" 0
+    fi
+    if [ "$_new" -ge "$_PD_TOP" ] && [ "$_new" -lt $((_PD_TOP + _TUI_LIST_MAX)) ]; then
+        _row=$((5 + _new - _PD_TOP)); printf '\033[%d;1H' "$_row"; _pd_render_row "$_new" 1
+    fi
+}
+
+pdms() {
+    _tui_detect_env
+    _PD_TAB=1; _PD_CUR=0; _PD_TOP=0; _PD_SEARCH=""; _PD_MSG="✔ Podman & PHP4 Legacy Studio 준비 완료 ([1-5] 탭)"
+    local _old_trap=$(trap -p INT) _dirty=1 _prev_cur=0 _prev_top=0 _idx _id _meta _m1 _m2 _m3
+    trap '_tui_leave; printf "\n"; return 0' INT
+    _tui_enter
+    _pd_load_summary; _pd_load_tab; _pd_build_view
+
+    while true; do
+        if [ "$_dirty" = "1" ] || [ "$_prev_top" != "$_PD_TOP" ]; then _pd_render_full; _dirty=0
+        elif [ "$_prev_cur" != "$_PD_CUR" ]; then _pd_render_delta "$_prev_cur" "$_PD_CUR"; fi
+        _prev_cur="$_PD_CUR"; _prev_top="$_PD_TOP"
+
+        _tui_read_key
+        _idx=""; [ "$_PD_VCNT" -gt 0 ] && _idx="${_PD_VIEW[$_PD_CUR]}"
+        case "$_TUI_K" in
+            QUIT|q|Q) break ;;
+            ESC) [ -n "$_PD_SEARCH" ] && { _PD_SEARCH=""; _PD_CUR=0; _PD_TOP=0; _pd_build_view; _dirty=1; } || break ;;
+            UP|k)   [ "$_PD_CUR" -gt 0 ] && _PD_CUR=$((_PD_CUR - 1)) ;;
+            DOWN|j) [ "$_PD_CUR" -lt $((_PD_VCNT - 1)) ] && _PD_CUR=$((_PD_CUR + 1)) ;;
+            RIGHT|TAB) _PD_TAB=$((_PD_TAB % 5 + 1)); _PD_CUR=0; _PD_TOP=0; _pd_load_tab; _pd_build_view; _dirty=1 ;;
+            LEFT)      _PD_TAB=$(( (_PD_TAB + 3) % 5 + 1 )); _PD_CUR=0; _PD_TOP=0; _pd_load_tab; _pd_build_view; _dirty=1 ;;
+            1|2|3|4|5) [ "$_PD_TAB" != "$_TUI_K" ] && { _PD_TAB="$_TUI_K"; _PD_CUR=0; _PD_TOP=0; _pd_load_tab; _pd_build_view; _dirty=1; } ;;
+            /) _tui_leave; printf '검색어: '; IFS= read -r _PD_SEARCH </dev/tty; _PD_CUR=0; _PD_TOP=0; _pd_build_view; _tui_enter; _dirty=1 ;;
+            r) _tui_detect_env; _pd_load_summary; _pd_load_tab; _pd_build_view; _dirty=1; _PD_MSG="✔ Podman 상태 새로고침 완료" ;;
+            *)
+                [ -z "$_idx" ] && continue
+                _id="${_PD_ID[$_idx]}"; _meta="${_PD_META[$_idx]}"
+                IFS='|' read -r _m1 _m2 _m3 <<EOF
+$_meta
+EOF
+                case "$_PD_TAB" in
+                    1)
+                        [ "$_m1" != "ct" ] && continue
+                        case "$_TUI_K" in
+                            ENTER|l|L) _tui_leave; podman logs --tail 200 "$_m2" 2>&1 | less -RX +G; _tui_enter; _dirty=1 ;;
+                            s|S)
+                                _tui_leave
+                                if podman ps -q --filter "id=${_m2}" 2>/dev/null | grep -q .; then
+                                    _tui_confirm "컨테이너 ${_m3} 를 중지(stop)할까요?" && podman stop "$_m2"
+                                else
+                                    podman start "$_m2"
+                                fi
+                                _pd_load_summary; _pd_load_tab; _pd_build_view; _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            R) _tui_leave; _tui_confirm "컨테이너 ${_m3} 를 재시작할까요?" && podman restart "$_m2"; _pd_load_summary; _pd_load_tab; _pd_build_view; _tui_pause; _tui_enter; _dirty=1 ;;
+                            x|X) _tui_leave; podman exec -it "$_m2" /bin/bash 2>/dev/null || podman exec -it "$_m2" /bin/sh; _tui_enter; _dirty=1 ;;
+                            D) _tui_leave; _tui_confirm "컨테이너 ${_m3} 를 강제 삭제(rm -f)할까요?" && podman rm -f "$_m2"; _pd_load_summary; _pd_load_tab; _pd_build_view; _tui_pause; _tui_enter; _dirty=1 ;;
+                        esac
+                        ;;
+                    2)
+                        case "$_TUI_K" in
+                            p|P)
+                                _tui_leave; local _im=""
+                                printf 'Pull 할 이미지명 입력 (예: docker.io/library/nginx:alpine): '; IFS= read -r _im </dev/tty
+                                [ -n "$_im" ] && podman pull "$_im"
+                                _pd_load_summary; _pd_load_tab; _pd_build_view; _tui_pause; _tui_enter; _dirty=1
+                                ;;
+                            D)
+                                [ "$_m1" = "img" ] && { _tui_leave; _tui_confirm "이미지 ${_m3} 를 삭제할까요?" && podman rmi "$_m2"; _pd_load_summary; _pd_load_tab; _pd_build_view; _tui_pause; _tui_enter; _dirty=1; }
+                                ;;
+                        esac
+                        ;;
+                    4)
+                        [ "$_TUI_K" = "ENTER" ] && [ "$_m1" = "quad" ] && { _tui_leave; declare -f vi2 >/dev/null 2>&1 && vi2 "$_m2" || vi "$_m2"; _tui_enter; _dirty=1; }
+                        ;;
+                    5)
+                        if [ "$_TUI_K" = "ENTER" ]; then
+                            case "$_id" in
+                                fn:stats) _tui_leave; podman stats --no-stream 2>&1 | less -RX; _tui_enter ;;
+                                fn:prune) _tui_leave; _tui_confirm "미사용 Podman 자원을 정리(system prune)할까요?" && podman system prune -f; _tui_pause; _tui_enter ;;
+                                scut:*)   _tui_run_scut "${_id#scut:}" ;;
+                            esac
+                            _pd_load_summary; _pd_load_tab; _pd_build_view; _dirty=1
+                        fi
+                        ;;
+                esac
+                ;;
+        esac
+        if [ "$_PD_CUR" -lt "$_PD_TOP" ]; then _PD_TOP="$_PD_CUR"
+        elif [ "$_PD_CUR" -ge $((_PD_TOP + _TUI_LIST_MAX)) ]; then _PD_TOP=$((_PD_CUR - _TUI_LIST_MAX + 1)); fi
+    done
+    tput cnorm 2>/dev/null; stty sane 2>/dev/null
+    [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+    printf '\n'
+}
+
+# ==============================================================================
+# 통합 BYUS 서버 운영 앱 대시보드: bms (BYUS Server Ops & Apps Studio)
+# - 5개 탭: [1]Installed(설치도구) [2]DDoS&Traffic [3]Acct&SSL [4]Storage&Sys [5]Standby&Menus
+# - 공통 TUI 코어(_tui_*) 적용, Bash 2.05/3.x+ & EUC-KR/UTF-8 완벽 호환
+# ==============================================================================
+
+_bm_add_row() {
+    _BM_ID[$_BM_TOT]="$1"; _BM_C1[$_BM_TOT]="$2"; _BM_C2[$_BM_TOT]="$3"
+    _BM_C3[$_BM_TOT]="$4"; _BM_ST[$_BM_TOT]="$5"; _BM_META[$_BM_TOT]="$6"
+    _BM_TOT=$((_BM_TOT + 1))
+}
+
+_bm_add_script() {
+    local _path="$1" _title="$2" _desc="$3" _def_arg="${4:-}"
+    if [ -x "$_path" ]; then
+        _bm_add_row "cmd:${_path}" "$_title" "INSTALLED" "${_path} - ${_desc}" "ok" "cmd|${_path}|${_def_arg}"
+    else
+        _bm_add_row "na:${_path}" "$_title" "N/A" "${_path} (미설치) - ${_desc}" "dim" "na|${_path}|"
+    fi
+}
+
+_bm_load_summary() {
+    local _cnt=0 _p
+    for _p in /script/set410 /script/addon.ai /script/chgsvr /script/byus-ssl-host-add /script/starnfs /script/ibr /script/daemonwatch /script/traffic_guard /script/traffic_report /script/disk_over_mail /script/deldomain /script/mount_drives.sh /script/rrr /root/scppallc /bin/pass /script/treset /script/bora_sync /script/bora_standby; do
+        [ -x "$_p" ] && _cnt=$((_cnt + 1))
+    done
+    _BM_SUM="BYUS Scripts:${_cnt}/18 Installed  Host:${_TUI_HOST}"
+}
+
+_bm_load_tab() {
+    _BM_ID=(); _BM_C1=(); _BM_C2=(); _BM_C3=(); _BM_ST=(); _BM_META=()
+    _BM_TOT=0
+    case "$_BM_TAB" in
+        1) # Installed Only (or all if none)
+            local _p _lbl _dsc _arg
+            while IFS='|' read -r _p _lbl _dsc _arg; do
+                [ -x "$_p" ] && _bm_add_row "cmd:${_p}" "$_lbl" "INSTALLED" "${_p} - ${_dsc}" "ok" "cmd|${_p}|${_arg}"
+            done <<'EOF'
+/script/addon.ai|addon.ai (호스팅 계정 생성/이전)|신규 계정 셋팅 및 구서버 이전(--from)|--help
+/script/chgsvr|chgsvr (서버 간 계정 이전)|타 서버 계정 마이그레이션|
+/script/byus-ssl-host-add|byus-ssl-host-add (원스톱 SSL)|무료 SSL 발급 + 443 적용|
+/script/byus-ssl-dashboard|byus-ssl-dashboard (SSL 대시보드)|KST·D-Day·프록시·와일드카드 점검|
+/script/set410|set410 (특정 사이트 DDoS 차단)|2단계 HTTP 410 차단/해제|status
+/script/ibr|ibr (스마트 IP 차단)|IP 차단 및 해제 관리|
+/script/traffic_guard|traffic_guard (트래픽 가드)|HTTP+HTTPS 트래픽 제한/상태|status
+/script/traffic_report|traffic_report (트래픽 리포트)|계정별 웹로그 트래픽 리포트|
+/bin/pass|pass (계정 트래픽/제한 관리)|트래픽 초과 확인 및 리셋|status
+/script/treset|treset (트래픽 즉시 초기화)|특정 계정 트래픽 카운터 리셋|
+/script/disk_over_mail|disk_over_mail (디스크 초과 메일러)|용량 초과 계정 알림·로그다이어트|check
+/script/starnfs|starnfs (Star NFS 원터치 마운트)|Star NFS 상태/마운트/언마운트|status
+/script/mount_drives.sh|mount_drives.sh (클라우드 드라이브)|클라우드 드라이브 상태/마운트|status
+/script/daemonwatch|daemonwatch (시스템 감시 데몬)|데몬 감시 상태/점검|status
+/root/scppallc|scppallc (전서버 일괄 배포)|24개 서버 동기화 배포|
+/script/rrr|rrr (긴급 알림 발송)|관리자 긴급 알림 전송|
+/script/bora_sync|bora_sync (스탠바이 동기화)|스탠바이 서버 실시간 동기화|
+/script/bora_standby|bora_standby (스탠바이 제어)|스탠바이 상태 점검 및 제어|
+EOF
+            if [ "$_BM_TOT" -eq 0 ]; then
+                _bm_add_row "none" "(이 서버에 BYUS 전용 /script 도구 없음)" "N/A" "[2~5] 탭에서 전체 목록 및 메뉴 확인 가능" "dim" "none||"
+            fi
+            ;;
+        2) # DDoS & Traffic
+            _bm_add_script /script/set410 "set410 (웹 DDoS 410 차단)" "특정 사이트 2단계 차단" "status"
+            _bm_add_script /script/ibr "ibr (스마트 IP 차단)" "공격 IP 신속 차단/해제" ""
+            _bm_add_script /script/watch_ftp_hack.sh "watch_ftp_hack.sh" "FTP/WebFTP 침입 감시" ""
+            _bm_add_script /script/traffic_guard "traffic_guard" "AlmaLinux 9 트래픽 가드" "status"
+            _bm_add_script /script/traffic_report "traffic_report" "계정별 트래픽 리포트" ""
+            _bm_add_script /bin/pass "pass (계정 트래픽/상태)" "트래픽 상태 확인 및 관리" "status"
+            _bm_add_script /script/treset "treset (트래픽 리셋)" "계정 트래픽 즉시 해제" ""
+            _bm_add_script /script/disk_over_mail "disk_over_mail" "디스크 초과 알림·로그정리" "check"
+            ;;
+        3) # Account, SSL & DNS
+            _bm_add_row "fn:hms"   "[TUI] hms (호스팅 계정 셋팅 마법사)" "TUI" "신규/이전(--from) 대화형 스튜디오 실행" "info" "fn|hms|"
+            _bm_add_row "fn:ums"   "[TUI] ums (사용자·호스팅 계정 관리)" "TUI" "Lock/Unban·비번리셋·메일/SMS 스튜디오" "info" "fn|ums|"
+            _bm_add_row "fn:sslms" "[TUI] sslms (SSL 인증서 통합 스튜디오)" "TUI" "인증서 D-Day·ACME·BYUS 배포 스튜디오" "info" "fn|sslms|"
+            _bm_add_script /script/addon.ai "addon.ai" "호스팅 계정 신규/이전 생성" "--help"
+            _bm_add_script /script/chgsvr "chgsvr" "서버 간 계정 자동 이전" ""
+            _bm_add_script /script/deldomain "deldomain" "계정 도메인 해제 및 원복" ""
+            _bm_add_script /script/byus-ssl-host-add "byus-ssl-host-add" "BYUS 원스톱 SSL 발급" ""
+            ;;
+        4) # Storage & System
+            _bm_add_script /script/starnfs "starnfs" "Star NFS 원터치 마운트/해제" "status"
+            _bm_add_script /script/mount_drives.sh "mount_drives.sh" "클라우드 드라이브 마운트" "status"
+            _bm_add_script /script/daemonwatch "daemonwatch" "서버 핵심 데몬 자동 감시" "status"
+            _bm_add_script /script/blue_teldrive_traffic_guard.sh "blue_teldrive_traffic_guard" "Blue Teldrive 대역폭 3중 가드" "status"
+            _bm_add_script /script/thin_pool_guard.sh "thin_pool_guard.sh" "PVE Thin-Pool 용량 보호 가드" "status"
+            _bm_add_script /root/scppallc "scppallc" "전 24개 서버 파일 일괄 동기화" ""
+            _bm_add_script /script/rrr "rrr" "긴급 알림 브로드캐스트" ""
+            ;;
+        5) # Standby & Submenus
+            _bm_add_script /script/bora_sync "bora_sync" "스탠바이 서버 동기화" ""
+            _bm_add_script /script/bora_standby "bora_standby" "스탠바이 제어" ""
+            _bm_add_script /script/bora_failover "bora_failover" "긴급 페일오버 전환" ""
+            _bm_add_row "scut:apps_ddos"    "[apps_ddos] BYUS 1. 디도스·IP차단 메뉴" "[go.env]" "상세 명령어 모음" "dim" "scut|apps_ddos|"
+            _bm_add_row "scut:apps_mig"     "[apps_mig] BYUS 2. 계정·이전·도메인 메뉴" "[go.env]" "상세 명령어 모음" "dim" "scut|apps_mig|"
+            _bm_add_row "scut:apps_traffic" "[apps_traffic] BYUS 4. 트래픽·웹로그 메뉴" "[go.env]" "상세 명령어 모음" "dim" "scut|apps_traffic|"
+            _bm_add_row "scut:apps_storage" "[apps_storage] BYUS 5. 스토리지·고속백업 메뉴" "[go.env]" "상세 명령어 모음" "dim" "scut|apps_storage|"
+            _bm_add_row "scut:apps_sys"     "[apps_sys] BYUS 6. 데몬감시·전서버배포 메뉴" "[go.env]" "상세 명령어 모음" "dim" "scut|apps_sys|"
+            _bm_add_row "scut:apps_bora"    "[apps_bora] BYUS 7. 스탠바이 구축/제어 메뉴" "[go.env]" "클론·제로회수·오프라인 IP치환" "dim" "scut|apps_bora|"
+            ;;
+    esac
+}
+
+_bm_build_view() {
+    _BM_VIEW=(); _BM_VCNT=0
+    local _i=0 _q _hay
+    _q=$(printf '%s' "$_BM_SEARCH" | tr '[:upper:]' '[:lower:]')
+    while [ "$_i" -lt "$_BM_TOT" ]; do
+        if [ -z "$_q" ]; then _BM_VIEW[$_BM_VCNT]="$_i"; _BM_VCNT=$((_BM_VCNT + 1))
+        else
+            _hay=$(printf '%s %s %s' "${_BM_C1[$_i]}" "${_BM_C2[$_i]}" "${_BM_C3[$_i]}" | tr '[:upper:]' '[:lower:]')
+            case "$_hay" in *"$_q"*) _BM_VIEW[$_BM_VCNT]="$_i"; _BM_VCNT=$((_BM_VCNT + 1)) ;; esac
+        fi
+        _i=$((_i + 1))
+    done
+    [ "$_BM_CUR" -ge "$_BM_VCNT" ] && _BM_CUR=$((_BM_VCNT > 0 ? _BM_VCNT - 1 : 0))
+    [ "$_BM_CUR" -lt 0 ] && _BM_CUR=0
+    if [ "$_BM_CUR" -lt "$_BM_TOP" ]; then _BM_TOP="$_BM_CUR"
+    elif [ "$_BM_CUR" -ge $((_BM_TOP + _TUI_LIST_MAX)) ]; then _BM_TOP=$((_BM_CUR - _TUI_LIST_MAX + 1)); fi
+    [ "$_BM_TOP" -lt 0 ] && _BM_TOP=0
+}
+
+_bm_render_row() {
+    local _vidx="$1" _sel="$2" _idx="${_BM_VIEW[$1]}"
+    local _c1 _c2 _c3 _st="${_BM_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 56))
+    [ "$_w3" -lt 18 ] && _w3=18
+    _tui_fit "${_BM_C1[$_idx]}" 34; _c1="$_TUI_FIT_OUT"
+    _tui_fit "${_BM_C2[$_idx]}" 14; _c2="$_TUI_FIT_OUT"
+    _tui_fit "${_BM_C3[$_idx]}" "$_w3"; _c3="$_TUI_FIT_OUT"
+    case "$_st" in err) _sc="$_TUI_ERR" ;; warn) _sc="$_TUI_WARN" ;; info) _sc="$_TUI_INFO" ;; dim) _sc="$_TUI_DIM" ;; esac
+    if [ "$_sel" = "1" ]; then
+        _tui_p "${_TUI_SEL_BG} > %s  %s  %s\033[K${_TUI_RST}" "$_c1" "$_c2" "$_c3"
+    else
+        _tui_p "   \033[1;37m%s\033[0m  ${_sc}%s${_TUI_RST}  ${_TUI_DIM}%s${_TUI_RST}\033[K" "$_c1" "$_c2" "$_c3"
+    fi
+}
+
+_bm_render_full() {
+    printf '\033[H'
+    _tui_p "${_TUI_HDR_ACC} ◈ BYUS Server Ops & Apps Control Studio [bms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}%s\033[K${_TUI_RST}\n" "$_TUI_HOST" "$_BM_SUM"
+    _tui_render_tabs "$_BM_TAB" "Installed" "DDoS&Traffic" "Acct&SSL" "Storage&Sys" "Standby&Menus"
+    _tui_p "${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_TUI_DIV_LINE"
+    _tui_p "${_TUI_COL_HDR}   %-34s  %-14s  %s${_TUI_RST}\033[K\n" "BYUS APP / TOOL" "STATE" "PATH & DESCRIPTION"
+    local _r=0 _vi
+    while [ "$_r" -lt "$_TUI_LIST_MAX" ]; do
+        _vi=$((_BM_TOP + _r))
+        if [ "$_vi" -lt "$_BM_VCNT" ]; then
+            if [ "$_vi" -eq "$_BM_CUR" ]; then _bm_render_row "$_vi" 1; else _bm_render_row "$_vi" 0; fi
+            printf '\n'
+        else printf '\033[K\n'; fi
+        _r=$((_r + 1))
+    done
+    _tui_p "${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_TUI_DIV_LINE"
+    _tui_p "${_TUI_KEY}[Enter]${_TUI_RST}실행(인자입력)  ${_TUI_KEY}[v]${_TUI_RST}소스보기(less)  ${_TUI_KEY}[1-5/←→/Tab]${_TUI_RST}탭이동  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[r]${_TUI_RST}갱신  ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n"
+    _tui_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_BM_MSG:-}"
+}
+
+_bm_render_delta() {
+    local _old="$1" _new="$2" _row
+    if [ "$_old" -ge "$_BM_TOP" ] && [ "$_old" -lt $((_BM_TOP + _TUI_LIST_MAX)) ]; then
+        _row=$((5 + _old - _BM_TOP)); printf '\033[%d;1H' "$_row"; _bm_render_row "$_old" 0
+    fi
+    if [ "$_new" -ge "$_BM_TOP" ] && [ "$_new" -lt $((_BM_TOP + _TUI_LIST_MAX)) ]; then
+        _row=$((5 + _new - _BM_TOP)); printf '\033[%d;1H' "$_row"; _bm_render_row "$_new" 1
+    fi
+}
+
+bms() {
+    _tui_detect_env
+    _BM_TAB=1; _BM_CUR=0; _BM_TOP=0; _BM_SEARCH=""; _BM_MSG="✔ BYUS Server Ops Studio 준비 완료 ([Enter]실행 [v]스크립트보기)"
+    local _old_trap=$(trap -p INT) _dirty=1 _prev_cur=0 _prev_top=0 _idx _meta _m1 _m2 _m3
+    trap '_tui_leave; printf "\n"; return 0' INT
+    _tui_enter
+    _bm_load_summary; _bm_load_tab; _bm_build_view
+
+    while true; do
+        if [ "$_dirty" = "1" ] || [ "$_prev_top" != "$_BM_TOP" ]; then _bm_render_full; _dirty=0
+        elif [ "$_prev_cur" != "$_BM_CUR" ]; then _bm_render_delta "$_prev_cur" "$_BM_CUR"; fi
+        _prev_cur="$_BM_CUR"; _prev_top="$_BM_TOP"
+
+        _tui_read_key
+        _idx=""; [ "$_BM_VCNT" -gt 0 ] && _idx="${_BM_VIEW[$_BM_CUR]}"
+        case "$_TUI_K" in
+            QUIT|q|Q) break ;;
+            ESC) [ -n "$_BM_SEARCH" ] && { _BM_SEARCH=""; _BM_CUR=0; _BM_TOP=0; _bm_build_view; _dirty=1; } || break ;;
+            UP|k)   [ "$_BM_CUR" -gt 0 ] && _BM_CUR=$((_BM_CUR - 1)) ;;
+            DOWN|j) [ "$_BM_CUR" -lt $((_BM_VCNT - 1)) ] && _BM_CUR=$((_BM_CUR + 1)) ;;
+            RIGHT|TAB) _BM_TAB=$((_BM_TAB % 5 + 1)); _BM_CUR=0; _BM_TOP=0; _bm_load_tab; _bm_build_view; _dirty=1 ;;
+            LEFT)      _BM_TAB=$(( (_BM_TAB + 3) % 5 + 1 )); _BM_CUR=0; _BM_TOP=0; _bm_load_tab; _bm_build_view; _dirty=1 ;;
+            1|2|3|4|5) [ "$_BM_TAB" != "$_TUI_K" ] && { _BM_TAB="$_TUI_K"; _BM_CUR=0; _BM_TOP=0; _bm_load_tab; _bm_build_view; _dirty=1; } ;;
+            /) _tui_leave; printf '검색어: '; IFS= read -r _BM_SEARCH </dev/tty; _BM_CUR=0; _BM_TOP=0; _bm_build_view; _tui_enter; _dirty=1 ;;
+            r|R) _tui_detect_env; _bm_load_summary; _bm_load_tab; _bm_build_view; _dirty=1; _BM_MSG="✔ BYUS 도구 목록 새로고침 완료" ;;
+            ENTER)
+                [ -z "$_idx" ] && continue
+                _meta="${_BM_META[$_idx]}"
+                IFS='|' read -r _m1 _m2 _m3 <<EOF
+$_meta
+EOF
+                case "$_m1" in
+                    cmd)
+                        _tui_leave
+                        local _args=""
+                        printf '실행: %s  인자 입력 [%s]: ' "$_m2" "$_m3"
+                        IFS= read -r _args </dev/tty
+                        [ -z "$_args" ] && _args="$_m3"
+                        "$_m2" $_args
+                        _tui_pause; _tui_enter; _dirty=1
+                        ;;
+                    fn)   _tui_leave; "$_m2"; _tui_enter; _dirty=1 ;;
+                    scut) _tui_run_scut "$_m2"; _dirty=1 ;;
+                esac
+                ;;
+            v|V)
+                [ -z "$_idx" ] && continue
+                _meta="${_BM_META[$_idx]}"
+                IFS='|' read -r _m1 _m2 _m3 <<EOF
+$_meta
+EOF
+                if [ "$_m1" = "cmd" ] && [ -r "$_m2" ]; then
+                    _tui_leave; less -RX "$_m2"; _tui_enter; _dirty=1
+                fi
+                ;;
+        esac
+        if [ "$_BM_CUR" -lt "$_BM_TOP" ]; then _BM_TOP="$_BM_CUR"
+        elif [ "$_BM_CUR" -ge $((_BM_TOP + _TUI_LIST_MAX)) ]; then _BM_TOP=$((_BM_CUR - _TUI_LIST_MAX + 1)); fi
+    done
+    tput cnorm 2>/dev/null; stty sane 2>/dev/null
+    [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+    printf '\n'
+}
+
+# ==============================================================================
+# 경량 Ollama Local LLM 관리 스튜디오: lamams (Ollama Model Studio)
+# ==============================================================================
+
+lamams() {
+    _tui_detect_env
+    local _old_trap=$(trap -p INT) _cur=0 _dirty=1 _m _sz _mod _st _svc="OFF" _gpu="CPU"
+    local _names=() _sizes=() _mods=() _cnt=0 _tmp="/tmp/.go_lama_$$"
+    trap '_tui_leave; rm -f "$_tmp" 2>/dev/null; printf "\n"; return 0' INT
+    _tui_enter
+
+    while true; do
+        if [ "$_dirty" = "1" ]; then
+            _names=(); _sizes=(); _mods=(); _cnt=0
+            _svc="OFF"; pgrep -f 'ollama serve' >/dev/null 2>&1 && _svc="ON"
+            _gpu="CPU"; command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1 && _gpu="NVIDIA GPU"
+            if command -v ollama >/dev/null 2>&1; then
+                ollama list 2>/dev/null | awk 'NR>1 && $1!="" {printf "%s\t%s %s\t%s %s %s\n",$1,$3,$4,$5,$6,$7}' >"$_tmp"
+                while IFS=$'\t' read -r _m _sz _mod; do
+                    _names[$_cnt]="$_m"; _sizes[$_cnt]="$_sz"; _mods[$_cnt]="$_mod"
+                    _cnt=$((_cnt + 1))
+                done < "$_tmp"
+                rm -f "$_tmp" 2>/dev/null
+            fi
+            [ "$_cur" -ge "$_cnt" ] && _cur=$((_cnt > 0 ? _cnt - 1 : 0))
+            printf '\033[H'
+            _tui_p "${_TUI_HDR_ACC} ◈ Ollama Local LLM Studio [lamams] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}Service:%s  HW:%s  Models:%d\033[K${_TUI_RST}\n" "$_TUI_HOST" "$_svc" "$_gpu" "$_cnt"
+            _tui_p "${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_TUI_DIV_LINE"
+            _tui_p "${_TUI_COL_HDR}   %-34s  %-14s  %s${_TUI_RST}\033[K\n" "MODEL NAME" "SIZE" "MODIFIED"
+            local _r=0
+            while [ "$_r" -lt "$_TUI_LIST_MAX" ]; do
+                if [ "$_r" -lt "$_cnt" ]; then
+                    local _c1 _c2
+                    _tui_fit "${_names[$_r]}" 34; _c1="$_TUI_FIT_OUT"
+                    _tui_fit "${_sizes[$_r]}" 14; _c2="$_TUI_FIT_OUT"
+                    if [ "$_r" -eq "$_cur" ]; then
+                        _tui_p "${_TUI_SEL_BG} > %s  %s  %s\033[K${_TUI_RST}\n" "$_c1" "$_c2" "${_mods[$_r]}"
+                    else
+                        _tui_p "   \033[1;37m%s\033[0m  ${_TUI_INFO}%s${_TUI_RST}  ${_TUI_DIM}%s${_TUI_RST}\033[K\n" "$_c1" "$_c2" "${_mods[$_r]}"
+                    fi
+                elif [ "$_r" -eq 0 ] && [ "$_cnt" -eq 0 ]; then
+                    _tui_p "   ${_TUI_DIM}(설치된 Ollama 모델 없음 - [p] 키로 모델 Pull 또는 [m] 메뉴)${_TUI_RST}\033[K\n"
+                else
+                    printf '\033[K\n'
+                fi
+                _r=$((_r + 1))
+            done
+            _tui_p "${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_TUI_DIV_LINE"
+            _tui_p "${_TUI_KEY}[Enter]${_TUI_RST}대화실행(run) ${_TUI_KEY}[p]${_TUI_RST}모델Pull ${_TUI_KEY}[D]${_TUI_RST}모델삭제 ${_TUI_KEY}[s]${_TUI_RST}ps/실행중확인 ${_TUI_KEY}[u]${_TUI_RST}메모리언로드 ${_TUI_KEY}[m]${_TUI_RST}[lama]메뉴 ${_TUI_KEY}[r]${_TUI_RST}갱신 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n"
+            _dirty=0
+        fi
+        _tui_read_key
+        case "$_TUI_K" in
+            QUIT|ESC|q|Q) break ;;
+            UP|k)   [ "$_cur" -gt 0 ] && { _cur=$((_cur - 1)); _dirty=1; } ;;
+            DOWN|j) [ "$_cur" -lt $((_cnt - 1)) ] && { _cur=$((_cur + 1)); _dirty=1; } ;;
+            r|R)    _dirty=1 ;;
+            ENTER)  [ "$_cnt" -gt 0 ] && { _tui_leave; ollama run "${_names[$_cur]}"; _tui_enter; _dirty=1; } ;;
+            p|P)
+                _tui_leave; local _pm=""
+                printf 'Pull 할 모델명 입력 (예: gemma3:4b, qwen2.5:7b): '; IFS= read -r _pm </dev/tty
+                [ -n "$_pm" ] && ollama pull "$_pm"
+                _tui_pause; _tui_enter; _dirty=1
+                ;;
+            D)
+                if [ "$_cnt" -gt 0 ]; then
+                    _tui_leave
+                    _tui_confirm "모델 ${_names[$_cur]} 를 삭제(ollama rm)할까요?" && ollama rm "${_names[$_cur]}"
+                    _tui_pause; _tui_enter; _dirty=1
+                fi
+                ;;
+            s|S) _tui_leave; ollama ps 2>&1; echo ""; command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi; _tui_pause; _tui_enter; _dirty=1 ;;
+            u|U)
+                if [ "$_cnt" -gt 0 ]; then
+                    _tui_leave
+                    curl -s http://localhost:11434/api/generate -d "{\"model\":\"${_names[$_cur]}\",\"keep_alive\":0}" >/dev/null 2>&1 && echo "✔ 메모리 언로드 완료: ${_names[$_cur]}"
+                    _tui_pause; _tui_enter; _dirty=1
+                fi
+                ;;
+            m|M) _tui_run_scut "lama"; _dirty=1 ;;
+        esac
+    done
+    tput cnorm 2>/dev/null; stty sane 2>/dev/null
+    [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+    printf '\n'
+}
+
+# ==============================================================================
+# Tier 3 유틸리티 함수 모음 (go.env 초장문 원라이너 6종 독립 함수화)
+# - pve_kernel_tune / ts_bw_limit / ddos_top_ban / bora_clone_reip
+# - sendmail_ssl_auth / nagios_watch_loop
+# ==============================================================================
+
+pve_kernel_tune() {
+    local _mode="${1:-status}" _grub="/etc/default/grub" _opts=""
+    case "$_mode" in
+        status)
+            echo "=== 현재 커널 부트 파라미터 (/proc/cmdline) ==="
+            cat /proc/cmdline 2>/dev/null
+            echo "=== /etc/default/grub ==="
+            grep '^GRUB_CMDLINE_LINUX' "$_grub" 2>/dev/null
+            echo "=== 사용법: pve_kernel_tune [status|anti-freeze|no-sleep|rollback] ==="
+            return 0
+            ;;
+        anti-freeze)
+            _opts="processor.max_cstate=1 intel_idle.max_cstate=1 pcie_aspm=off nvme_core.default_ps_max_latency_us=0"
+            ;;
+        no-sleep)
+            _opts="processor.max_cstate=0 intel_idle.max_cstate=0 pcie_aspm=off nvme_core.default_ps_max_latency_us=0 idle=poll"
+            ;;
+        rollback)
+            local _bak=$(ls -1t "${_grub}.bak."* 2>/dev/null | head -n 1)
+            [ -z "$_bak" ] && { echo "백업 파일 없음"; return 1; }
+            cp -a "$_bak" "$_grub" && update-grub && echo "✔ 롤백 완료: $_bak (재부팅 후 반영)"
+            return 0
+            ;;
+        *) echo "사용법: pve_kernel_tune [status|anti-freeze|no-sleep|rollback]"; return 1 ;;
+    esac
+    [ -f "$_grub" ] || { echo "$_grub 없음"; return 1; }
+    cp -a "$_grub" "${_grub}.bak.$(date +%Y%m%d_%H%M%S)"
+    local _k
+    for _k in $_opts; do
+        if ! grep -q "$_k" "$_grub"; then
+            sed -i "s|^GRUB_CMDLINE_LINUX_DEFAULT=\"\(.*\)\"|GRUB_CMDLINE_LINUX_DEFAULT=\"\1 ${_k}\"|" "$_grub"
+        fi
+    done
+    grep '^GRUB_CMDLINE_LINUX_DEFAULT=' "$_grub"
+    command -v update-grub >/dev/null 2>&1 && update-grub
+    echo "✔ 커널 튜닝(${_mode}) 적용 완료 - 재부팅 후 적용됩니다."
+}
+
+ts_bw_limit() {
+    local _target="${1:-192.168.100.210}" _pct="${2:-30}" _dev="${3:-tailscale0}"
+    if [ "$_target" = "off" ] || [ "$_pct" = "off" ]; then
+        tc qdisc del dev "$_dev" root 2>/dev/null && echo "✔ ${_dev} 대역폭 제한 해제 완료" || echo "제한 없음"
+        return 0
+    fi
+    if ! command -v iperf3 >/dev/null 2>&1 || ! command -v tc >/dev/null 2>&1; then
+        echo "iperf3 및 iproute2(tc) 필요 (yyay iperf3 iproute2)"; return 1
+    fi
+    tc qdisc del dev "$_dev" root 2>/dev/null
+    echo "실측 속도 측정 중 (${_target})..."
+    local _mbps=$(iperf3 -c "$_target" -t 5 -f m 2>/dev/null | awk '/sender/{print int($(NF-3))}' | tail -n 1)
+    case "$_mbps" in ''|0|*[!0-9]*) echo "iperf3 측정 실패"; return 1 ;; esac
+    local _lim=$(( _mbps * _pct / 100 ))
+    [ "$_lim" -lt 1 ] && _lim=1
+    tc qdisc replace dev "$_dev" root tbf rate "${_lim}mbit" burst 64kbit latency 400ms && \
+        echo "✔ 실측 ${_mbps}Mbps -> ${_pct}% (${_lim}Mbps) 제한 적용 완료 (해제: ts_bw_limit off)"
+}
+
+ddos_top_ban() {
+    local _hit="${1:-50}" _tmp="/tmp/go_ddosips.txt"
+    echo "=== 포트(80/443/22/25/53) 연결 TOP IP (임계치: ${_hit}회 이상) ==="
+    if command -v ss >/dev/null 2>&1; then
+        command ss -tan 2>/dev/null | awk -v h="$_hit" '$4 ~ /:(80|443|22|25|53)$/ {split($5,a,":"); ip=a[1]; gsub(/\[|\]/,"",ip); if(ip!="" && ip!="127.0.0.1" && ip!="0.0.0.0") c[ip]++} END{for(i in c) if(c[i]>=h) printf "%6d  %s\n",c[i],i}' | sort -rn | tee "$_tmp"
+    else
+        netstat -anp 2>/dev/null | awk -v h="$_hit" '$4 ~ /:(80|443|22|25|53)$/ {split($5,a,":"); ip=a[1]; if(ip!="" && ip!="127.0.0.1") c[ip]++} END{for(i in c) if(c[i]>=h) printf "%6d  %s\n",c[i],i}' | sort -rn | tee "$_tmp"
+    fi
+    if [ ! -s "$_tmp" ]; then
+        echo "임계치(${_hit}) 이상 공격 의심 IP 없음."
+        return 0
+    fi
+    local _ans=""
+    printf '\n위 IP 들을 일괄 차단(ipban)할까요? [y/N]: '
+    IFS= read -r _ans </dev/tty
+    case "$_ans" in
+        y|Y)
+            local _cnt _ip
+            while read -r _cnt _ip; do
+                [ -z "$_ip" ] && continue
+                declare -f ipban >/dev/null 2>&1 && ipban "$_ip" || iptables -I INPUT -s "$_ip" -j DROP
+            done < "$_tmp"
+            echo "✔ 일괄 차단 완료"
+            ;;
+        *) echo "취소됨" ;;
+    esac
+}
+
+bora_clone_reip() {
+    local _vmid="$1" _old_ip="$2" _new_ip="$3" _vg="${4:-pve}"
+    if [ -z "$_vmid" ] || [ -z "$_old_ip" ] || [ -z "$_new_ip" ]; then
+        echo "사용법: bora_clone_reip <VMID> <구IP> <신IP> [VG명=pve]"
+        return 1
+    fi
+    if ! qm status "$_vmid" 2>/dev/null | grep -q stopped; then
+        echo "⛔ VM ${_vmid} 가 실행 중입니다. 먼저 qm stop ${_vmid} 후 실행하세요!"; return 1
+    fi
+    local _lv="/dev/${_vg}/vm-${_vmid}-disk-0" _loop="" _mnt="/mnt/reip_${_vmid}" _part=""
+    [ -e "$_lv" ] || { echo "디스크 LV 없음: $_lv"; return 1; }
+    _loop=$(losetup -P -f --show "$_lv") || return 1
+    sleep 1
+    mkdir -p "$_mnt"
+    for _part in "${_loop}p1" "${_loop}p2" "${_loop}p3"; do
+        [ -b "$_part" ] || continue
+        if mount "$_part" "$_mnt" 2>/dev/null; then
+            if [ -d "$_mnt/etc" ]; then
+                echo "루트 파티션 마운트됨: $_part -> $_mnt"
+                grep -rl "$_old_ip" "$_mnt/etc/network" "$_mnt/etc/sysconfig/network-scripts" "$_mnt/etc/hosts" 2>/dev/null | while read -r _f; do
+                    cp -a "$_f" "${_f}.bak.reip"
+                    sed -i "s/${_old_ip}/${_new_ip}/g" "$_f"
+                    echo "  치환 완료: $_f"
+                done
+                umount "$_mnt"
+                break
+            fi
+            umount "$_mnt"
+        fi
+    done
+    losetup -d "$_loop" 2>/dev/null
+    rmdir "$_mnt" 2>/dev/null
+    echo "✔ 오프라인 IP 치환 완료 (${_old_ip} -> ${_new_ip})"
+}
+
+sendmail_ssl_auth() {
+    local _pem_dir="${1:-/etc/pki/tls/byus.net}" _out="/etc/pki/tls/certs/sendmail.pem" _mc="/etc/mail/sendmail.mc"
+    if [ ! -f "${_pem_dir}/fullchain.cer" ] || [ ! -f "${_pem_dir}/byus.net.key" ]; then
+        echo "인증서 파일 없음: ${_pem_dir}/fullchain.cer 또는 byus.net.key"; return 1
+    fi
+    cat "${_pem_dir}/fullchain.cer" "${_pem_dir}/byus.net.key" > "$_out" && chmod 600 "$_out"
+    echo "✔ PEM 생성 완료: $_out"
+    if [ -f "$_mc" ]; then
+        cp -a "$_mc" "${_mc}.bak.$(date +%Y%m%d_%H%M%S)"
+        if command -v m4 >/dev/null 2>&1; then
+            m4 "$_mc" > /etc/mail/sendmail.cf && echo "✔ sendmail.cf 재생성 완료 (service sendmail restart 로 반영)"
+        fi
+    fi
+}
+
+nagios_watch_loop() {
+    local _dir="${1:-/root/checkup}" _sec="${2:-30}"
+    [ -d "$_dir" ] || { echo "점검 디렉토리 없음: $_dir"; return 1; }
+    trap 'echo ""; echo "모니터링 종료"; return 0' INT
+    while true; do
+        clear
+        printf '\033[1;36m◈ Nagios CLI Monitor (%s) - %s (Ctrl+C 종료)\033[0m\n\n' "$_dir" "$(date '+%F %T')"
+        local _f _out _rc
+        for _f in "$_dir"/*.sh "$_dir"/*/*.sh; do
+            [ -x "$_f" ] || continue
+            _out=$("$_f" 2>&1); _rc=$?
+            case "$_rc" in
+                0) printf '\033[1;32m[OK]\033[0m   %-32s %s\n' "$(basename "$_f")" "${_out:0:70}" ;;
+                1) printf '\033[1;33m[WARN]\033[0m %-32s %s\n' "$(basename "$_f")" "${_out:0:70}" ;;
+                *) printf '\033[1;31m[CRIT]\033[0m %-32s %s\n' "$(basename "$_f")" "${_out:0:70}" ;;
+            esac
+        done
+        sleep "$_sec"
+    done
+}
+
+# ==============================================================================
 # 상위 통합 TUI 관리 허브: tms (Unified TUI Control Center)
 # - 모든 Unified TUI 스튜디오(nms/dms/pms/ums/backup_tui/dkms/pxms)를 한 화면에서
 #   실시간 상태 요약과 함께 일괄 선택·실행(종료 후 자동 복귀)하는 마스터 허브
@@ -28025,7 +31526,81 @@ _tm_load_items() {
     _TM_BADGE[10]="$_lg_b"
     _TM_DESC[10]="시스템로그·열린파일·(deleted)누수·해킹침해점검·장애1분진단·IP차단"
 
-    _TM_TOTAL=11
+    # 12. Filesystem, Disk, LVM & Swap Studio (fsms)
+    local _fs_sw _fs_lv=0
+    _fs_sw=$(awk 'NR>1{t+=$3} END{if(t>0) printf "%dM",int(t/1024); else print "OFF"}' /proc/swaps 2>/dev/null)
+    command -v lvs >/dev/null 2>&1 && _fs_lv=$(lvs --noheadings 2>/dev/null | wc -l | tr -d ' \r\n')
+    _TM_KEYS[11]="b"; _TM_FN[11]="fsms"; _TM_NAMES[11]="Filesystem·LVM·Swap Studio [fsms]"; _TM_STATE[11]="ready"
+    _TM_BADGE[11]="DF:${_lg_dmax}% LV:${_fs_lv:-0} SW:${_fs_sw}"
+    _TM_DESC[11]="마운트/DF/Inode·디스크SMART·LVM확장·fstrim·Swap마법사·disksetup"
+
+    # 13. SSL Certificate & Renewal Studio (sslms)
+    local _sl_cnt=0 _sl_f _sl_b="openssl"
+    for _sl_f in /etc/letsencrypt/live/*/fullchain.pem /root/.acme.sh/*_ecc/fullchain.cer /root/.acme.sh/*/fullchain.cer /etc/pki/tls/*/fullchain.cer; do
+        [ -f "$_sl_f" ] && _sl_cnt=$((_sl_cnt + 1))
+    done
+    [ -x /script/byus-ssl-host-add ] && _sl_b="Cert:${_sl_cnt} BYUS" || _sl_b="Cert:${_sl_cnt}"
+    _TM_KEYS[12]="c"; _TM_FN[12]="sslms"; _TM_NAMES[12]="SSL Certificate Studio [sslms]"; _TM_STATE[12]="ready"
+    _TM_BADGE[12]="$_sl_b"
+    _TM_DESC[12]="로컬SSL D-Day정렬·ACME/Certbot갱신·BYUS SCP배포·프록시·443진단"
+
+    # 14. Process, Resource & Cron Studio (prms)
+    local _pr_cnt _pr_ncpu
+    _pr_cnt=$(ps -e --no-headers 2>/dev/null | wc -l | tr -d ' \r\n')
+    _pr_ncpu=$(nproc 2>/dev/null || echo 1)
+    _TM_KEYS[13]="d"; _TM_FN[13]="prms"; _TM_NAMES[13]="Process·Resource·Cron [prms]"; _TM_STATE[13]="ready"
+    _TM_BADGE[13]="Proc:${_pr_cnt:-0} CPU:${_pr_ncpu}c"
+    _TM_DESC[13]="Top프로세스(CPU/MEM)·renice/kill·시스템요약·Cron/Timer/at·LISTEN포트"
+
+    # 15. Cloud, Rclone & Remote Mount Studio (clms)
+    local _cl_rem=0 _cl_nm=0 _cl_cf=""
+    [ -r /root/.config/rclone/rclone.conf ] && _cl_cf="/root/.config/rclone/rclone.conf"
+    [ -z "$_cl_cf" ] && [ -r "$HOME/.config/rclone/rclone.conf" ] && _cl_cf="$HOME/.config/rclone/rclone.conf"
+    [ -n "$_cl_cf" ] && _cl_rem=$(grep -c '^\[.*\]' "$_cl_cf" 2>/dev/null || echo 0)
+    _cl_nm=$(awk '$3 ~ /^(fuse\.rclone|fuse\.sshfs|nfs|nfs4|cifs|smb3)$/ {c++} END{print c+0}' /proc/mounts 2>/dev/null)
+    _TM_KEYS[14]="e"; _TM_FN[14]="clms"; _TM_NAMES[14]="Cloud·Rclone·Mount Studio [clms]"; _TM_STATE[14]="ready"
+    _TM_BADGE[14]="Rem:${_cl_rem:-0} Mnt:${_cl_nm:-0}"
+    _TM_DESC[14]="Rclone리모트·원클릭마운트·SSHFS/NFS/SMB·ncp고속전송·starnfs"
+
+    # 16. SSH Bookmarks, Keys & Tunnels Studio (ssms)
+    local _ss_h=0 _ss_t=0
+    [ -r "$HOME/.ssh/config" ] && _ss_h=$(awk 'tolower($1)=="host" && $2!="*"{c++} END{print c+0}' "$HOME/.ssh/config" 2>/dev/null)
+    _ss_t=$(ps -ef 2>/dev/null | awk '/[s]sh / && /-[LRD][ ]/ {c++} END{print c+0}')
+    _TM_KEYS[15]="f"; _TM_FN[15]="ssms"; _TM_NAMES[15]="SSH·Keys·Tunnels Studio [ssms]"; _TM_STATE[15]="ready"
+    _TM_BADGE[15]="Cfg:${_ss_h:-0} Tun:${_ss_t:-0}"
+    _TM_DESC[15]="smartssh자동네고·호스트북마크·공개키/권한교정·터널(-L/-R/-D)·sshd"
+
+    # 17. Podman & PHP4 Legacy Studio (pdms)
+    local _pd_st="off" _pd_b="미설치"
+    if command -v podman >/dev/null 2>&1; then
+        local _pd_run=$(podman ps -q 2>/dev/null | wc -l | tr -d ' \r\n')
+        _pd_st="ready"; _pd_b="Run:${_pd_run:-0} CT"
+    fi
+    _TM_KEYS[16]="g"; _TM_FN[16]="pdms"; _TM_NAMES[16]="Podman & PHP4 Studio [pdms]"; _TM_STATE[16]="$_pd_st"
+    _TM_BADGE[16]="$_pd_b"
+    _TM_DESC[16]="Podman컨테이너·이미지·Pod·Quadlet·Alma9 PHP4 레거시 격리호스팅"
+
+    # 18. BYUS Server Ops & Apps Studio (bms)
+    local _bm_st="off" _bm_b="비BYUS" _bm_c=0 _bm_p
+    for _bm_p in /script/set410 /script/addon.ai /script/chgsvr /script/byus-ssl-host-add /script/starnfs /script/daemonwatch /script/traffic_guard /root/scppallc; do
+        [ -x "$_bm_p" ] && _bm_c=$((_bm_c + 1))
+    done
+    [ "$_bm_c" -gt 0 ] && { _bm_st="ready"; _bm_b="Apps:${_bm_c} OK"; }
+    _TM_KEYS[17]="i"; _TM_FN[17]="bms"; _TM_NAMES[17]="BYUS Server Ops Studio [bms]"; _TM_STATE[17]="$_bm_st"
+    _TM_BADGE[17]="$_bm_b"
+    _TM_DESC[17]="BYUS자체도구(set410·addon·chgsvr·traffic·starnfs·scppallc·스탠바이)"
+
+    # 19. Ollama Local LLM Studio (lamams)
+    local _la_st="off" _la_b="미설치"
+    if command -v ollama >/dev/null 2>&1; then
+        local _la_m=$(ollama list 2>/dev/null | awk 'NR>1 && $1!=""{c++} END{print c+0}')
+        _la_st="ready"; _la_b="Models:${_la_m:-0}"
+    fi
+    _TM_KEYS[18]="o"; _TM_FN[18]="lamams"; _TM_NAMES[18]="Ollama Local LLM Studio [lamams]"; _TM_STATE[18]="$_la_st"
+    _TM_BADGE[18]="$_la_b"
+    _TM_DESC[18]="Ollama 로컬 LLM 모델 목록·대화실행·Pull·삭제·메모리언로드·GPU점검"
+
+    _TM_TOTAL=19
 }
 
 _tm_build_view() {
@@ -28159,14 +31734,17 @@ _tm_render_full() {
     [ "$_TM_COLS" -lt 74 ] && _TM_COLS=74
     _TM_PAGE=$((_TM_LINES - 9))
     [ "$_TM_PAGE" -lt 7 ] && _TM_PAGE=7
+    if [ "$_TM_CUR" -lt "${_TM_TOP:-0}" ]; then _TM_TOP="$_TM_CUR"
+    elif [ "$_TM_CUR" -ge $((${_TM_TOP:-0} + _TM_PAGE)) ]; then _TM_TOP=$((_TM_CUR - _TM_PAGE + 1)); fi
+    [ "${_TM_TOP:-0}" -lt 0 ] && _TM_TOP=0
 
     printf '\033[H'
     _tm_p "${_TUI_HDR_ACC} ◈ Unified TUI Control Center [tms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}OS:%s  Load:%s  MEM:%s\033[K${_TUI_RST}\n" \
         "$_TM_HOST" "${_TM_OS:0:28}" "$_TM_LOAD" "$_TM_MEM"
     if [ "$_TM_COLS" -lt 90 ]; then
-        _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: 11] ${_TUI_RST}  ${_TUI_INFO}[1~9,0,a] 또는 ↑↓+Enter 진입 (종료 시 복귀)${_TUI_RST}\033[K\n"
+        _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: %d] ${_TUI_RST}  ${_TUI_INFO}[1-9,0,a-g,i,o] 또는 ↑↓+Enter 진입${_TUI_RST}\033[K\n" "$_TM_TOTAL"
     else
-        _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: 11] ${_TUI_RST}  ${_TUI_INFO}원클릭 번호 [1~9,0,a] 또는 ↑↓ + Enter 로 진입 (종료 시 허브 자동 복귀)${_TUI_RST}\033[K\n"
+        _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: %d] ${_TUI_RST}  ${_TUI_INFO}원클릭 [1-9,0,a-g,i,o] 또는 ↑↓ + Enter 진입 (종료 시 허브 복귀)${_TUI_RST}\033[K\n" "$_TM_TOTAL"
     fi
     if [ -n "$_TM_SEARCH" ]; then
         _tm_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}──────────────────────────────────────────────${_TUI_RST}\033[K\n" "$_TM_SEARCH" "$_TM_VCNT"
@@ -28175,13 +31753,14 @@ _tm_render_full() {
     fi
     _tm_p "${_TUI_COL_HDR}   KEY    %-34s  %-20s  %s${_TUI_RST}\033[K\n" "UNIFIED TUI STUDIO" "LIVE STATUS" "DESCRIPTION"
 
-    local _r=0
+    local _r=0 _vi
     while [ "$_r" -lt "$_TM_PAGE" ]; do
-        if [ "$_r" -lt "$_TM_VCNT" ]; then
-            if [ "$_r" -eq "$_TM_CUR" ]; then
-                _tm_render_row "$_r" 1
+        _vi=$((_TM_TOP + _r))
+        if [ "$_vi" -lt "$_TM_VCNT" ]; then
+            if [ "$_vi" -eq "$_TM_CUR" ]; then
+                _tm_render_row "$_vi" 1
             else
-                _tm_render_row "$_r" 0
+                _tm_render_row "$_vi" 0
             fi
             printf '\n'
         else
@@ -28191,11 +31770,12 @@ _tm_render_full() {
     done
 
     _tm_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
-    _tm_p "${_TUI_KEY}[Enter]${_TUI_RST}실행  ${_TUI_KEY}[1-9,0,a]${_TUI_RST}스튜디오 즉시점프  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[r]${_TUI_RST}상태새로고침  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n"
-    _tm_p "${_TUI_DIM}Direct CLI: nms·dms·pms·ums·backup_tui·dkms·pxms·lms·scms·hms·lgms(로그/보안)${_TUI_RST}\033[K\n"
+    _tm_p "${_TUI_KEY}[Enter]${_TUI_RST}실행  ${_TUI_KEY}[1-9,0,a-g,i,o]${_TUI_RST}즉시점프  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[r]${_TUI_RST}새로고침  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n"
+    _tm_p "${_TUI_DIM}CLI: nms·dms·pms·ums·backup_tui·dkms·pxms·lms·scms·hms·lgms·fsms·sslms·prms·clms·ssms·pdms·bms·lamams${_TUI_RST}\033[K\n"
     _tm_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_TM_MSG:-}"
     _TM_DIRTY=0
     _TM_PREV_CUR="$_TM_CUR"
+    _TM_PREV_TOP="$_TM_TOP"
 }
 
 _tm_render_delta() {
@@ -28203,10 +31783,14 @@ _tm_render_delta() {
         _tm_render_full
         return
     fi
+    if [ "$_TM_CUR" -lt "${_TM_TOP:-0}" ] || [ "$_TM_CUR" -ge $((${_TM_TOP:-0} + ${_TM_PAGE:-15})) ]; then
+        _tm_render_full
+        return
+    fi
     if [ "$_TM_PREV_CUR" -ne "$_TM_CUR" ]; then
-        printf '\033[%d;1H' $((5 + _TM_PREV_CUR))
+        printf '\033[%d;1H' $((5 + _TM_PREV_CUR - _TM_TOP))
         _tm_render_row "$_TM_PREV_CUR" 0
-        printf '\033[%d;1H' $((5 + _TM_CUR))
+        printf '\033[%d;1H' $((5 + _TM_CUR - _TM_TOP))
         _tm_render_row "$_TM_CUR" 1
         _TM_PREV_CUR="$_TM_CUR"
     fi
@@ -28234,12 +31818,14 @@ _tm_launch() {
 tms() {
     _tm_detect_env
     _TM_CUR=0
+    _TM_TOP=0
     _TM_PREV_CUR=0
+    _TM_PREV_TOP=0
     _TM_SEARCH=""
     _TM_DIRTY=1
     _tm_load_items
     _tm_build_view
-    _TM_MSG="✔ Unified TUI Hub 준비 완료 ([1~9,0,a] 즉시실행, ↑↓+Enter, / 검색, q/ESC 종료)"
+    _TM_MSG="✔ Unified TUI Hub 19종 준비 완료 ([1-9,0,a-g,i,o] 즉시실행, ↑↓+Enter, / 검색, q/ESC 종료)"
 
     local _old_trap _k _k2 _k3 _idx _esc_t=1
     [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && _esc_t=0.25
@@ -28285,9 +31871,15 @@ tms() {
             0)
                 _tm_launch 9
                 ;;
-            a|A)
-                _tm_launch 10
-                ;;
+            a|A) _tm_launch 10 ;;
+            b|B) _tm_launch 11 ;;
+            c|C) _tm_launch 12 ;;
+            d|D) _tm_launch 13 ;;
+            e|E) _tm_launch 14 ;;
+            f|F) _tm_launch 15 ;;
+            g|G) _tm_launch 16 ;;
+            i|I) _tm_launch 17 ;;
+            o|O) _tm_launch 18 ;;
             "")
                 if [ "$_TM_VCNT" -gt 0 ]; then
                     _idx="${_TM_VIEW[$_TM_CUR]}"
@@ -28308,7 +31900,7 @@ tms() {
             \?|h)
                 tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
                 _tm_p "${_TUI_HDR_ACC} ◈ Unified TUI Control Center [tms] 도움말 \033[K${_TUI_RST}\n\n"
-                _tm_p "  ${_TUI_KEY}[1~9,0,a]${_TUI_RST} : 해당 Unified TUI 스튜디오 즉시 실행 (종료 시 tms 로 복귀)\n"
+                _tm_p "  ${_TUI_KEY}[1-9,0,a-g,i,o]${_TUI_RST} : 해당 Unified TUI 스튜디오(19종) 즉시 실행 (종료 시 tms 복귀)\n"
                 _tm_p "  ${_TUI_KEY}[↑↓/j/k]${_TUI_RST}  : 스튜디오 선택 이동     ${_TUI_KEY}[Enter]${_TUI_RST} : 선택 스튜디오 실행\n"
                 _tm_p "  ${_TUI_KEY}[/]${_TUI_RST}       : 키워드 필터            ${_TUI_KEY}[r]${_TUI_RST}     : 실시간 상태 새로고침\n"
                 _tm_p "  ${_TUI_KEY}[q/ESC]${_TUI_RST}   : 종료 (검색 중 ESC 는 검색 초기화)\n\n"
