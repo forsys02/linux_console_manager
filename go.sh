@@ -22748,11 +22748,12 @@ EOF
                 done
             fi
             # Listening hosting ports summary row
+            # [주의] go.sh 내부 ss() 함수 충돌 방지를 위해 type -P / command ss 사용
             local _lports=""
-            if command -v ss >/dev/null 2>&1; then
-                _lports=$(ss -tln 2>/dev/null | awk 'NR>1{sub(/.*:/,"",$4); print $4}' | grep -E '^(21|25|53|80|110|143|443|465|587|993|995|3306|9000)$' | sort -nu | tr '\n' ',' | sed 's/,$//')
-            elif command -v netstat >/dev/null 2>&1; then
-                _lports=$(netstat -tln 2>/dev/null | awk 'NR>2{sub(/.*:/,"",$4); print $4}' | grep -E '^(21|25|53|80|110|143|443|465|587|993|995|3306|9000)$' | sort -nu | tr '\n' ',' | sed 's/,$//')
+            if type -P ss >/dev/null 2>&1; then
+                _lports=$(command ss -tln 2>/dev/null | awk 'NR>1{sub(/.*:/,"",$4); print $4}' | grep -E '^(21|25|53|80|110|143|443|465|587|993|995|3306|9000)$' | sort -nu | tr '\n' ',' | sed 's/,$//')
+            elif type -P netstat >/dev/null 2>&1; then
+                _lports=$(command netstat -tln 2>/dev/null | awk 'NR>2{sub(/.*:/,"",$4); print $4}' | grep -E '^(21|25|53|80|110|143|443|465|587|993|995|3306|9000)$' | sort -nu | tr '\n' ',' | sed 's/,$//')
             fi
             _LM_IDS[$_LM_TOTAL]="ports_summary"
             _LM_NAMES[$_LM_TOTAL]="[PORTS] 호스팅 리스닝 포트"
@@ -23300,7 +23301,12 @@ _lm_svc_action() {
     if [ "$_tp" = "ports" ]; then
         tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
         _lm_p '\033[1;36m◈ 호스팅 리스닝 포트 상세\033[0m\n\n'
-        (ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null) | grep -E ':(21|25|53|80|110|143|443|465|587|993|995|3306|9000)\b'
+        # [주의] go.sh 내부 ss() 함수 충돌 방지를 위해 type -P / command ss 사용
+        if type -P ss >/dev/null 2>&1; then
+            command ss -tlnp 2>/dev/null
+        elif type -P netstat >/dev/null 2>&1; then
+            command netstat -tlnp 2>/dev/null
+        fi | grep -E ':(21|25|53|80|110|143|443|465|587|993|995|3306|9000)\b'
         _lm_pause
         return 0
     fi
