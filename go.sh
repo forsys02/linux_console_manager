@@ -15370,7 +15370,7 @@ _um_render_footer() {
         printf '\033[1;33m %s\033[0m\033[K' "$_UM_MSG"
     else
         if [ "$_UM_HOSTING" -eq 1 ]; then
-            printf ' \033[0;37m[Enter]상세 [Space]잠금 [u]Unban [p]비번리셋 [d]DB/홈 [H]호스팅 [g]그룹 [a]추가 [x]삭제 [/]검색 [f]필터 [r]갱신 [?]도움 [q]종료\033[0m\033[K'
+            printf ' \033[0;37m[Enter]상세 [Space]잠금 [u]Unban [p]비번리셋 [d]DB/홈 [H]호스팅 [N]호스팅셋팅 [g]그룹 [a]추가 [x]삭제 [/]검색 [f]필터 [r]갱신 [?]도움 [q]종료\033[0m\033[K'
         else
             printf ' \033[0;37m[Enter]상세 [Space]잠금 [u]Unban [p]비번리셋 [d]DB/홈 [g]그룹 [a]추가 [x]삭제 [/]검색 [f]필터 [r]갱신 [?]도움 [q]종료\033[0m\033[K'
         fi
@@ -15647,6 +15647,15 @@ ums() {
             H)
                 [ "$_UM_VCNT" -eq 0 ] && continue
                 _um_hosting_menu "${_UM_VIEW[$_UM_CUR]}"
+                _UM_DIRTY=1; tput civis 2>/dev/null
+                ;;
+            N)
+                if declare -f hms >/dev/null 2>&1; then
+                    hms
+                    _um_load_users
+                    _um_build_view
+                    _UM_MSG="✔ Hosting Setup Studio [hms] 종료 후 목록 갱신 완료"
+                fi
                 _UM_DIRTY=1; tput civis 2>/dev/null
                 ;;
             g|G)
@@ -24707,6 +24716,1001 @@ scms() {
 }
 
 # ==============================================================================
+# 호스팅 계정 셋팅 스튜디오 TUI: hms (Hosting Account Setup Studio / addon_tui)
+# - /script/addon.ai 비대화형 엔진을 한 화면 인터랙티브 폼으로 제어하는 TUI
+# - 신규 셋팅(New) / 구서버 이전·임시셋팅(Migration --from) 모드 지원
+# - 실시간 계정 중복·유효성·이메일 오타 체크, 랜덤 비번, 구서버 정보 자동조회,
+#   Dry-Run(VirtualHost 미리보기), 최종 실행 및 레거시 /root/addon 실행 지원
+# - 공통 256색 테마 엔진(_tui_theme_init), Bash 3.x~5.x 및 EUC-KR/UTF-8 호환
+# ==============================================================================
+
+_hm_p() {
+    local _fmt="$1"
+    shift
+    if [ "$_HM_ENC" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
+        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+    else
+        printf "$_fmt" "$@"
+    fi
+}
+
+_hm_pause() {
+    tput cnorm 2>/dev/null
+    stty echo 2>/dev/null
+    _hm_p "\n${_TUI_WARN}[아무 키나 누르면 hms 로 돌아갑니다...]${_TUI_RST}"
+    IFS= read -rsn1 _ </dev/tty 2>/dev/null
+}
+
+_hm_detect_env() {
+    _tui_theme_init
+    _HM_ENC="utf8"
+    local _loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
+    case "$_loc" in
+        *[Ee][Uu][Cc]*[Kk][Rr]*|*[Kk][Oo]_[Kk][Rr]|ko)
+            command -v iconv >/dev/null 2>&1 && _HM_ENC="euckr" ;;
+    esac
+
+    _HM_HOST=$(hostname 2>/dev/null || echo "host")
+    _HM_IP=$(hostname -i 2>/dev/null | awk '{print $1}')
+    if [ -z "$_HM_IP" ] || [ "$_HM_IP" = "127.0.0.1" ]; then
+        _HM_IP=$(ip -4 addr show 2>/dev/null | awk '/inet / && $2 !~ /^127\./ {sub(/\/.*/, "", $2); print $2; exit}')
+    fi
+    [ -z "$_HM_IP" ] && _HM_IP="-"
+
+    _HM_SVRNO="0"
+    if [ -f /etc/hosts.no ]; then
+        _HM_SVRNO=$(awk -v h="$_HM_HOST" '$2 == h {print $1; exit}' /etc/hosts.no 2>/dev/null)
+        [ -z "$_HM_SVRNO" ] && _HM_SVRNO="0"
+    fi
+
+    _HM_PHP_ENV="mod_php"
+    if [ "$_HM_SVRNO" = "62" ] || grep -qiE "alma|rocky|rhel 9" /etc/os-release 2>/dev/null; then
+        _HM_PHP_ENV="Alma PHP8.3"
+    elif [ -x "/opt/php74/sbin/php-fpm" ] && [ -f "/etc/httpd/conf.d/mod_proxy_fcgi.conf" ]; then
+        if [ ! -f "/etc/httpd/conf.d/php72.conf" ] || [ "$_HM_SVRNO" = "60" ]; then
+            _HM_PHP_ENV="PHP7.4-only"
+        else
+            _HM_PHP_ENV="7.2+7.4 FPM"
+        fi
+    fi
+
+    _HM_HAS_AI=0
+    [ -x /script/addon.ai ] && _HM_HAS_AI=1
+    _HM_HAS_LEGACY=0
+    [ -x /root/addon ] && _HM_HAS_LEGACY=1
+}
+
+_hm_reset_form() {
+    _HM_MODE="new"         # new | mig
+    _HM_ID=""
+    _HM_PASS=""
+    _HM_GRADE="pro"
+    _HM_FROM=""
+    _HM_DOMAIN=""
+    _HM_UEMAIL=""
+    _HM_EMAIL=""
+    _HM_DB="y"             # y | n
+    _HM_DBNAME=""
+    _HM_DBPASS=""
+    _HM_PHP="auto"         # auto | 72 | 74 | 83
+    _HM_ISMINE="auto"      # auto | y | n
+    _HM_SYNC_ISMINE="y"    # y | n
+    _HM_SEND_MAIL="y"      # y | n
+    _HM_WEBALIZER="y"      # y | n
+    _HM_STREAMING="n"      # n | y
+    _HM_HOMEDIR="/home1"
+    _HM_DATE=""
+    _HM_FORCE="n"          # n | y
+    _HM_MASK_PW="n"
+    _HM_CUR=0
+    _HM_PREV_CUR=-1
+    _HM_DIRTY=1
+    _HM_ID_STATUS=""
+    _HM_EMAIL_STATUS=""
+}
+
+_hm_grade_traffic() {
+    case "$1" in
+        pro)    echo "500M/일" ;;
+        pro1)   echo "1000M/일" ;;
+        pro2)   echo "1500M/일" ;;
+        dev)    echo "2000M/일" ;;
+        dev1)   echo "2500M/일" ;;
+        dev2)   echo "3000M/일" ;;
+        sup)    echo "3500M/일" ;;
+        sup1)   echo "4000M/일" ;;
+        sup2)   echo "4500M/일" ;;
+        sup3)   echo "5000M/일" ;;
+        sup4)   echo "5500M/일" ;;
+        sup5)   echo "6000M/일" ;;
+        sup6)   echo "6500M/일" ;;
+        sup7)   echo "7000M/일" ;;
+        sup8)   echo "7500M/일" ;;
+        sup9)   echo "8000M/일" ;;
+        sup10)  echo "8500M/일" ;;
+        sup[1-9][0-9]*)
+            local _n="${1#sup}"
+            echo "$(( (_n + 7) * 500 ))M/일"
+            ;;
+        server) echo "무제한" ;;
+        *)      echo "미지원" ;;
+    esac
+}
+
+_hm_cycle_grade() {
+    local _dir="${1:-1}"
+    local _list="pro pro1 pro2 dev dev1 dev2 sup sup1 sup2 sup3 sup4 sup5 server"
+    local _arr=($_list)
+    local _cnt="${#_arr[@]}" _i=0 _pos=-1
+    while [ "$_i" -lt "$_cnt" ]; do
+        if [ "${_arr[$_i]}" = "$_HM_GRADE" ]; then
+            _pos="$_i"
+            break
+        fi
+        _i=$((_i + 1))
+    done
+    if [ "$_pos" -lt 0 ]; then
+        _HM_GRADE="pro"
+    else
+        _pos=$(( (_pos + _dir + _cnt) % _cnt ))
+        _HM_GRADE="${_arr[$_pos]}"
+    fi
+}
+
+_hm_gen_password() {
+    local _len="${1:-12}" _pw=""
+    if declare -f _um_gen_password >/dev/null 2>&1; then
+        _pw=$(_um_gen_password "$_len")
+    elif [ -r /dev/urandom ]; then
+        _pw=$(LC_ALL=C tr -dc 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789' </dev/urandom 2>/dev/null | head -c "$_len")
+    fi
+    [ -z "$_pw" ] && _pw="Pass$(date +%H%M%S)"
+    printf '%s' "$_pw"
+}
+
+_hm_check_id() {
+    local _a="$_HM_ID"
+    if [ -z "$_a" ]; then
+        _HM_ID_STATUS="empty"
+        return 1
+    fi
+    case "$_a" in
+        [a-z]*) ;;
+        *) _HM_ID_STATUS="bad_start"; return 1 ;;
+    esac
+    case "$_a" in
+        *[!a-z0-9]*) _HM_ID_STATUS="bad_char"; return 1 ;;
+    esac
+    if [ "${#_a}" -lt 3 ] || [ "${#_a}" -gt 16 ]; then
+        _HM_ID_STATUS="bad_len"
+        return 1
+    fi
+    if grep -q "^${_a}:" /etc/passwd 2>/dev/null; then
+        _HM_ID_STATUS="dup_passwd"
+        return 1
+    fi
+    if [ -d "${_HM_HOMEDIR}/${_a}" ]; then
+        _HM_ID_STATUS="dup_home"
+        return 1
+    fi
+    if [ -f /etc/httpd/conf/httpd.conf ] && grep -q " ${_a} " /etc/httpd/conf/httpd.conf 2>/dev/null; then
+        _HM_ID_STATUS="dup_vhost"
+        return 1
+    fi
+    if [ "$_HM_MODE" != "mig" ] && [ "$_HM_FORCE" != "y" ] && [ -f /root/_idlist ]; then
+        if grep -q "^${_a}$" /root/_idlist 2>/dev/null; then
+            _HM_ID_STATUS="dup_idlist"
+            return 1
+        fi
+    fi
+    _HM_ID_STATUS="ok"
+    return 0
+}
+
+_hm_check_uemail() {
+    local _em="$_HM_UEMAIL"
+    if [ -z "$_em" ]; then
+        _HM_EMAIL_STATUS="empty"
+        return 1
+    fi
+    case "$_em" in
+        *@*.*) ;;
+        *) _HM_EMAIL_STATUS="invalid"; return 1 ;;
+    esac
+    case "$_em" in
+        *[,:/\ ]*) _HM_EMAIL_STATUS="invalid"; return 1 ;;
+    esac
+    local _dom="${_em#*@}"
+    case "$_dom" in
+        naver.net|naver.co.kr|never.com|google.com|hanmail.com|hotmail.net|daun.net|nate.net|hotmai.com|hanmill.com)
+            _HM_EMAIL_STATUS="typo"
+            return 2
+            ;;
+    esac
+    _HM_EMAIL_STATUS="ok"
+    return 0
+}
+
+_hm_arg() {
+    while [ $# -gt 0 ]; do
+        _HM_ARGS[${#_HM_ARGS[@]}]="$1"
+        shift
+    done
+}
+
+_hm_build_args() {
+    _HM_ARGS=()
+    [ -n "$_HM_ID" ] && _hm_arg --id "$_HM_ID"
+    [ -n "$_HM_PASS" ] && _hm_arg --pass "$_HM_PASS"
+    if [ "$_HM_MODE" = "mig" ] && [ -n "$_HM_FROM" ]; then
+        _hm_arg --from "$_HM_FROM"
+    fi
+    [ -n "$_HM_GRADE" ] && _hm_arg --grade "$_HM_GRADE"
+    [ -n "$_HM_DOMAIN" ] && _hm_arg --domain "$_HM_DOMAIN"
+    [ -n "$_HM_UEMAIL" ] && _hm_arg --uemail "$_HM_UEMAIL"
+    [ -n "$_HM_EMAIL" ] && _hm_arg --email "$_HM_EMAIL"
+    [ "$_HM_SEND_MAIL" = "n" ] && _hm_arg --no-mail
+    [ -n "$_HM_DATE" ] && _hm_arg --date "$_HM_DATE"
+    [ -n "$_HM_HOMEDIR" ] && [ "$_HM_HOMEDIR" != "/home1" ] && _hm_arg --homedir "$_HM_HOMEDIR"
+    if [ "$_HM_DB" = "n" ]; then
+        _hm_arg --no-db
+    else
+        [ -n "$_HM_DBNAME" ] && _hm_arg --dbname "$_HM_DBNAME"
+        [ -n "$_HM_DBPASS" ] && _hm_arg --dbpass "$_HM_DBPASS"
+    fi
+    [ -n "$_HM_PHP" ] && [ "$_HM_PHP" != "auto" ] && _hm_arg --php "$_HM_PHP"
+    [ "$_HM_STREAMING" = "y" ] && _hm_arg --streaming y
+    if [ "$_HM_SYNC_ISMINE" = "y" ]; then
+        _hm_arg --sync-ismine
+    elif [ "$_HM_ISMINE" = "y" ]; then
+        _hm_arg --ismine
+    elif [ "$_HM_ISMINE" = "n" ]; then
+        _hm_arg --no-ismine
+    fi
+    [ "$_HM_WEBALIZER" = "n" ] && _hm_arg --no-webalizer
+    [ "$_HM_FORCE" = "y" ] && _hm_arg --force
+}
+
+_hm_cmd_preview() {
+    _hm_build_args
+    local _out="/script/addon.ai" _a _skip_next=0
+    for _a in "${_HM_ARGS[@]}"; do
+        if [ "$_skip_next" = "1" ]; then
+            if [ "$_HM_MASK_PW" = "y" ]; then
+                _out="${_out} ****"
+            else
+                _out="${_out} '${_a}'"
+            fi
+            _skip_next=0
+            continue
+        fi
+        case "$_a" in
+            --pass|--dbpass)
+                _out="${_out} ${_a}"
+                _skip_next=1
+                ;;
+            *" "*)
+                _out="${_out} \"${_a}\""
+                ;;
+            *)
+                _out="${_out} ${_a}"
+                ;;
+        esac
+    done
+    printf '%s' "$_out"
+}
+
+_hm_fetch_from_server() {
+    if [ -z "$_HM_ID" ]; then
+        _HM_MSG="⚠ 먼저 계정 ID 를 입력해 주세요."
+        _HM_DIRTY=1
+        return 1
+    fi
+    if [ -z "$_HM_FROM" ]; then
+        _HM_MSG="⚠ 이전 원본 서버(--from)를 먼저 지정해 주세요."
+        _HM_DIRTY=1
+        return 1
+    fi
+    local _fhost=""
+    if [ -f /etc/hosts.no ]; then
+        case "$_HM_FROM" in
+            *[!0-9]*)
+                _fhost=$(awk -v h="$_HM_FROM" '$2 == h || $2 == h".byus.net" {print $2; exit}' /etc/hosts.no 2>/dev/null) ;;
+            *)
+                _fhost=$(awk -v n="$_HM_FROM" '$1 == n {print $2; exit}' /etc/hosts.no 2>/dev/null) ;;
+        esac
+    fi
+    if [ -z "$_fhost" ]; then
+        case "$_HM_FROM" in
+            *.*) _fhost="$_HM_FROM" ;;
+            *)   _fhost="${_HM_FROM}.byus.net" ;;
+        esac
+    fi
+
+    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+    _hm_p "${_TUI_HDR_ACC} ◈ 구서버 정보 자동 조회 (${_fhost} : ${_HM_ID}) \033[K${_TUI_RST}\n\n"
+    _hm_p "  SSH 접속하여 기존 vhost / userinfo / 메일 설정을 불러오는 중...\n"
+
+    local _old_vh _od _og _odom _ouem _omail
+    _old_vh=$(ssh -o ConnectTimeout=6 -o BatchMode=yes "$_fhost" "awk 'BEGIN{RS=\"\n\n\"} / ${_HM_ID} / {print; exit}' /etc/httpd/conf/httpd.conf" 2>/dev/null || true)
+    if [ -n "$_old_vh" ]; then
+        _od=$(printf '%s\n' "$_old_vh" | head -n 1 | grep -oE '[0-9]{8}' | head -n 1)
+        _og=$(printf '%s\n' "$_old_vh" | head -n 1 | awk '{for(i=1;i<=NF;i++) if($i=="###" && i>1) g=$(i-1); print g}')
+        _odom=$(printf '%s\n' "$_old_vh" | awk '
+            /^[ \t]*(ServerName|ServerAlias)[ \t]+/ {
+                for (i=2; i<=NF; i++) {
+                    d=$i
+                    sub(/^www\./, "", d)
+                    if (d ~ /\.ismine\.net$/ || d ~ /\.byus\.net$/ || d ~ /^ssl\./) continue
+                    if (!seen[d]++) out = (out ? out " " d : d)
+                }
+            }
+            END { print out }
+        ')
+        [ -n "$_od" ] && _HM_DATE="$_od"
+        [ -n "$_og" ] && _HM_GRADE="$_og"
+        [ -n "$_odom" ] && _HM_DOMAIN="$_odom"
+        _hm_p "  ${_TUI_OK}✔ VHost 발견:${_TUI_RST} 등록일=${_od:--}  등급=${_og:--}  도메인=${_odom:-(기본)}\n"
+    else
+        _hm_p "  ${_TUI_WARN}⚠ ${_fhost} httpd.conf 에서 '${_HM_ID}' VHost 를 찾지 못했습니다.${_TUI_RST}\n"
+    fi
+
+    _ouem=$(ssh -o ConnectTimeout=6 -o BatchMode=yes "$_fhost" "grep -oE '\\\$uemail[[:space:]]*=[[:space:]]*\"[^\"]+\"' /home1/${_HM_ID}/public_html/.htuserinfo.php 2>/dev/null | sed 's/.*\"\\([^\"]*\\)\".*/\\1/'" 2>/dev/null || true)
+    if [ -z "$_ouem" ]; then
+        _ouem=$(ssh -o ConnectTimeout=6 -o BatchMode=yes "$_fhost" "awk -v a='${_HM_ID}' '\$1==a {print \$2; exit}' /root/userinfo 2>/dev/null" 2>/dev/null || true)
+    fi
+    if [ -n "$_ouem" ]; then
+        _HM_UEMAIL=$(printf '%s' "$_ouem" | tr 'A-Z' 'a-z')
+        _hm_p "  ${_TUI_OK}✔ 고객 이메일:${_TUI_RST} ${_HM_UEMAIL}\n"
+    fi
+
+    if [ -n "$_HM_DOMAIN" ]; then
+        local _dreg
+        _dreg=$(printf '%s' "$_HM_DOMAIN" | tr ' ' '|')
+        _omail=$(ssh -o ConnectTimeout=6 -o BatchMode=yes "$_fhost" "grep -E '(${_dreg})' /etc/mail/virtusertable 2>/dev/null | grep -E '[[:space:]]${_HM_ID}@' | awk '{print \$1}'" 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')
+        if [ -n "$_omail" ]; then
+            _HM_EMAIL="$_omail"
+            _hm_p "  ${_TUI_OK}✔ 포워딩 메일:${_TUI_RST} ${_HM_EMAIL}\n"
+        fi
+    fi
+
+    _hm_check_id
+    _hm_check_uemail
+    _HM_MSG="✔ ${_fhost} 에서 '${_HM_ID}' 설정 승계 조회 완료"
+    _hm_pause
+    _HM_DIRTY=1
+    tput civis 2>/dev/null
+}
+
+_hm_field_count=14
+
+_hm_render_row() {
+    local _i="$1" _is_cur="$2"
+    local _lbl="" _val="" _note="" _vcol="$_TUI_INFO" _mark=" " _bg=""
+
+    case "$_i" in
+        0)
+            _lbl="계정 ID (--id)"
+            _val="${_HM_ID:-(필수 입력)}"
+            [ -z "$_HM_ID" ] && _vcol="$_TUI_WARN"
+            case "$_HM_ID_STATUS" in
+                ok)         _note="[OK 사용가능]"; _vcol="$_TUI_OK" ;;
+                dup_passwd) _note="[ERR /etc/passwd 중복]"; _vcol="$_TUI_ERR" ;;
+                dup_home)   _note="[ERR 홈폴더 이미존재]"; _vcol="$_TUI_ERR" ;;
+                dup_vhost)  _note="[ERR httpd.conf 중복]"; _vcol="$_TUI_ERR" ;;
+                dup_idlist) _note="[ERR _idlist 중복]"; _vcol="$_TUI_ERR" ;;
+                bad_start)  _note="[ERR 영소문자 시작 필수]"; _vcol="$_TUI_ERR" ;;
+                bad_char)   _note="[ERR 소문자/숫자만 가능]"; _vcol="$_TUI_ERR" ;;
+                bad_len)    _note="[ERR 3~16자 필수]"; _vcol="$_TUI_ERR" ;;
+                *)          _note="3~16자 소문자+숫자" ;;
+            esac
+            ;;
+        1)
+            _lbl="비밀번호 (--pass)"
+            if [ -z "$_HM_PASS" ]; then
+                _val="(필수 — [g] 랜덤생성)"
+                _vcol="$_TUI_WARN"
+            elif [ "$_HM_MASK_PW" = "y" ]; then
+                _val="************"
+                _vcol="$_TUI_OK"
+            else
+                _val="$_HM_PASS"
+                _vcol="$_TUI_OK"
+            fi
+            _note="[g] 12자 랜덤생성 / [Enter] 직접입력"
+            ;;
+        2)
+            _lbl="계정 등급 (--grade)"
+            _val="${_HM_GRADE}"
+            _vcol="$_TUI_OK"
+            _note="트래픽: $(_hm_grade_traffic "$_HM_GRADE")  (←→/Space 순환)"
+            ;;
+        3)
+            _lbl="이전 원본서버 (--from)"
+            if [ "$_HM_MODE" = "mig" ]; then
+                _val="${_HM_FROM:-(선택: 51/54/55/56/57/60/62)}"
+                [ -z "$_HM_FROM" ] && _vcol="$_TUI_WARN" || _vcol="$_TUI_OK"
+                _note="[Enter] 서버선택 · [f] SSH 승계조회"
+            else
+                _val="(신규 모드 — 미사용)"
+                _vcol="$_TUI_DIM"
+                _note="[Tab] 이전 모드로 전환 시 활성"
+            fi
+            ;;
+        4)
+            _lbl="개인 도메인 (--domain)"
+            if [ -n "$_HM_DOMAIN" ]; then
+                _val="$_HM_DOMAIN"
+                _vcol="$_TUI_OK"
+            else
+                _val="${_HM_ID:-<id>}.byus.net (기본)"
+                _vcol="$_TUI_DIM"
+            fi
+            _note="공백구분 다중 / .sub.dom.com 지원"
+            ;;
+        5)
+            _lbl="고객 이메일 (--uemail)"
+            _val="${_HM_UEMAIL:-(필수 입력)}"
+            [ -z "$_HM_UEMAIL" ] && _vcol="$_TUI_WARN"
+            case "$_HM_EMAIL_STATUS" in
+                ok)      _note="[OK userinfo+셋팅메일]"; _vcol="$_TUI_OK" ;;
+                typo)    _note="[WARN 오타 도메인 의심!]"; _vcol="$_TUI_ERR" ;;
+                invalid) _note="[ERR 이메일 형식 오류]"; _vcol="$_TUI_ERR" ;;
+                *)       _note="예: user@naver.com" ;;
+            esac
+            ;;
+        6)
+            _lbl="포워딩 메일 (--email)"
+            _val="${_HM_EMAIL:-none (미설정)}"
+            [ -n "$_HM_EMAIL" ] && _vcol="$_TUI_OK" || _vcol="$_TUI_DIM"
+            _note="master@/admin@/webmaster@ 또는 직접입력"
+            ;;
+        7)
+            _lbl="MySQL DB 생성"
+            if [ "$_HM_DB" = "y" ]; then
+                _val="ON (DB=${_HM_DBNAME:-${_HM_ID:-<id>}})"
+                _vcol="$_TUI_OK"
+            else
+                _val="OFF (--no-db)"
+                _vcol="$_TUI_WARN"
+            fi
+            _note="[Space] ON/OFF · [Enter] DB명/비번 지정"
+            ;;
+        8)
+            _lbl="PHP 핸들러 (--php)"
+            _val="${_HM_PHP}"
+            _vcol="$_TUI_INFO"
+            _note="서버감지: ${_HM_PHP_ENV}  (←→/Space: auto/72/74/83)"
+            ;;
+        9)
+            _lbl="ismine.net 별칭/DNS"
+            _val="별칭:${_HM_ISMINE} / DNS동기화:${_HM_SYNC_ISMINE}"
+            [ "$_HM_SYNC_ISMINE" = "y" ] && _vcol="$_TUI_OK" || _vcol="$_TUI_DIM"
+            _note="[Space] --sync-ismine 토글 / [Enter] 세부설정"
+            ;;
+        10)
+            _lbl="가입완료 메일 발송"
+            if [ "$_HM_SEND_MAIL" = "y" ]; then
+                _val="ON (고객 + 운영자)"
+                _vcol="$_TUI_OK"
+            else
+                _val="OFF (--no-mail)"
+                _vcol="$_TUI_WARN"
+            fi
+            _note="[Space/Enter] 발송 토글"
+            ;;
+        11)
+            _lbl="Webalizer 통계 등록"
+            if [ "$_HM_WEBALIZER" = "y" ]; then
+                _val="ON (/root/logsadd)"
+                _vcol="$_TUI_OK"
+            else
+                _val="OFF (--no-webalizer)"
+                _vcol="$_TUI_WARN"
+            fi
+            _note="[Space/Enter] 토글"
+            ;;
+        12)
+            _lbl="스트리밍 허용 (asf/wmv)"
+            if [ "$_HM_STREAMING" = "y" ]; then
+                _val="ON (허용)"
+                _vcol="$_TUI_WARN"
+            else
+                _val="OFF (차단 — 기본)"
+                _vcol="$_TUI_DIM"
+            fi
+            _note="[Space/Enter] 토글"
+            ;;
+        13)
+            _lbl="고급 (홈/등록일/Force)"
+            _val="홈:${_HM_HOMEDIR} | 일자:${_HM_DATE:-오늘} | Force:${_HM_FORCE}"
+            _vcol="$_TUI_DIM"
+            _note="[Enter] 홈경로·등록일(YYYYMMDD)·--force 설정"
+            ;;
+    esac
+
+    [ "${#_val}" -gt 32 ] && _val="${_val:0:31}~"
+    if [ "$_is_cur" = "1" ]; then
+        _mark="▶"
+        _bg="$_TUI_SEL_BG"
+        _hm_p "${_bg} %s %2d. %-22s  %-32s  %s\033[K${_TUI_RST}" "$_mark" $((_i + 1)) "$_lbl" "$_val" "$_note"
+    else
+        _hm_p "   ${_TUI_DIM}%2d.${_TUI_RST} \033[1;37m%-22s${_TUI_RST}  ${_vcol}%-32s${_TUI_RST}  ${_TUI_DIM}%s${_TUI_RST}\033[K" $((_i + 1)) "$_lbl" "$_val" "$_note"
+    fi
+}
+
+_hm_render_full() {
+    local _TS_LINES="" _TS_COLS=""
+    _get_term_size
+    _HM_LINES="${_TS_LINES:-24}"
+    _HM_COLS="${_TS_COLS:-100}"
+    [ "$_HM_COLS" -lt 78 ] && _HM_COLS=78
+
+    local _eng_badge=""
+    if [ "$_HM_HAS_AI" = "1" ]; then
+        _eng_badge="addon.ai:OK"
+    elif [ "$_HM_HAS_LEGACY" = "1" ]; then
+        _eng_badge="addon:LEGACY"
+    else
+        _eng_badge="ENGINE:NONE"
+    fi
+
+    printf '\033[H'
+    _hm_p "${_TUI_HDR_ACC} ◈ Hosting Account Setup Studio [hms] ${_TUI_HDR_BG}  %s (No.%s / %s)  ${_TUI_HDR_DIM}PHP:%s  %s\033[K${_TUI_RST}\n" \
+        "$_HM_HOST" "$_HM_SVRNO" "$_HM_IP" "$_HM_PHP_ENV" "$_eng_badge"
+
+    if [ "$_HM_MODE" = "new" ]; then
+        _hm_p "${_TUI_TAB_ON} [1] 신규 계정 셋팅 (New) ${_TUI_RST} ${_TUI_TAB_OFF} [2] 구서버 이전/임시셋팅 (--from) ${_TUI_RST}  ${_TUI_DIM}[Tab/m] 모드전환${_TUI_RST}\033[K\n"
+    else
+        _hm_p "${_TUI_TAB_OFF} [1] 신규 계정 셋팅 (New) ${_TUI_RST} ${_TUI_TAB_ON} [2] 구서버 이전/임시셋팅 (--from) ${_TUI_RST}  ${_TUI_DIM}[Tab/m] 모드전환${_TUI_RST}\033[K\n"
+    fi
+    _hm_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
+    _hm_p "${_TUI_COL_HDR}   NO  %-22s  %-32s  %s${_TUI_RST}\033[K\n" "SETTING FIELD" "CURRENT VALUE" "HINT / VALIDATION"
+
+    local _i=0
+    while [ "$_i" -lt "$_hm_field_count" ]; do
+        if [ "$_i" -eq "$_HM_CUR" ]; then
+            _hm_render_row "$_i" 1
+        else
+            _hm_render_row "$_i" 0
+        fi
+        printf '\n'
+        _i=$((_i + 1))
+    done
+
+    local _cmd_str _cmax
+    _cmd_str=$(_hm_cmd_preview)
+    _cmax=$((_HM_COLS - 10))
+    [ "$_cmax" -lt 40 ] && _cmax=40
+    [ "${#_cmd_str}" -gt "$_cmax" ] && _cmd_str="${_cmd_str:0:$((_cmax - 3))}..."
+
+    _hm_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
+    _hm_p " ${_TUI_INFO}CMD:${_TUI_RST} \033[0;37m%s\033[0m\033[K\n" "$_cmd_str"
+    _hm_p " ${_TUI_KEY}[Enter]${_TUI_RST}편집 ${_TUI_KEY}[Space/←→]${_TUI_RST}토글 ${_TUI_KEY}[g]${_TUI_RST}랜덤비번 ${_TUI_KEY}[f]${_TUI_RST}구서버조회 ${_TUI_KEY}[p]${_TUI_RST}Dry-Run ${_TUI_KEY}[x]${_TUI_RST}실행 ${_TUI_KEY}[o]${_TUI_RST}구addon ${_TUI_KEY}[r]${_TUI_RST}초기화 ${_TUI_KEY}[q]${_TUI_RST}종료\033[K\n"
+    _hm_p "${_TUI_MSG} %s${_TUI_RST}\033[K" "${_HM_MSG:-}"
+    printf '\033[J'
+    _HM_DIRTY=0
+    _HM_PREV_CUR="$_HM_CUR"
+}
+
+_hm_render_delta() {
+    if [ "$_HM_DIRTY" = "1" ] || [ "$_HM_PREV_CUR" -lt 0 ]; then
+        _hm_render_full
+        return
+    fi
+    if [ "$_HM_PREV_CUR" -ne "$_HM_CUR" ]; then
+        printf '\033[%d;1H' $((5 + _HM_PREV_CUR))
+        _hm_render_row "$_HM_PREV_CUR" 0
+        printf '\033[%d;1H' $((5 + _HM_CUR))
+        _hm_render_row "$_HM_CUR" 1
+        _HM_PREV_CUR="$_HM_CUR"
+    fi
+}
+
+_hm_toggle_field() {
+    local _idx="$1" _dir="${2:-1}"
+    case "$_idx" in
+        2) _hm_cycle_grade "$_dir" ;;
+        7) [ "$_HM_DB" = "y" ] && _HM_DB="n" || _HM_DB="y" ;;
+        8)
+            case "$_HM_PHP" in
+                auto) _HM_PHP="74" ;;
+                74)   _HM_PHP="72" ;;
+                72)   _HM_PHP="83" ;;
+                *)    _HM_PHP="auto" ;;
+            esac
+            ;;
+        9) [ "$_HM_SYNC_ISMINE" = "y" ] && _HM_SYNC_ISMINE="n" || _HM_SYNC_ISMINE="y" ;;
+        10) [ "$_HM_SEND_MAIL" = "y" ] && _HM_SEND_MAIL="n" || _HM_SEND_MAIL="y" ;;
+        11) [ "$_HM_WEBALIZER" = "y" ] && _HM_WEBALIZER="n" || _HM_WEBALIZER="y" ;;
+        12) [ "$_HM_STREAMING" = "y" ] && _HM_STREAMING="n" || _HM_STREAMING="y" ;;
+        *) return 1 ;;
+    esac
+    _HM_DIRTY=1
+    return 0
+}
+
+_hm_edit_field() {
+    local _idx="$1" _in=""
+    tput cnorm 2>/dev/null
+    stty echo 2>/dev/null
+    printf '\033[%d;1H\033[J' $((5 + _hm_field_count + 2))
+
+    case "$_idx" in
+        0)
+            _hm_p "\n계정 ID 입력 (3~16자 소문자+숫자, 현재: %s): " "${_HM_ID:-없음}"
+            IFS= read -r _in </dev/tty
+            if [ -n "$_in" ]; then
+                _HM_ID=$(printf '%s' "$_in" | tr 'A-Z' 'a-z' | tr -d ' ')
+                _hm_check_id
+                if [ "$_HM_ID_STATUS" = "ok" ]; then
+                    _HM_MSG="✔ 계정 ID '${_HM_ID}' 사용 가능"
+                else
+                    _HM_MSG="⚠ 계정 ID 점검 상태: ${_HM_ID_STATUS}"
+                fi
+            fi
+            ;;
+        1)
+            local _rpw
+            _rpw=$(_hm_gen_password 12)
+            _hm_p "\n비밀번호 입력 (Enter=랜덤 자동생성 [%s]): " "$_rpw"
+            IFS= read -r _in </dev/tty
+            if [ -n "$_in" ]; then
+                _HM_PASS="$_in"
+            else
+                _HM_PASS="$_rpw"
+            fi
+            _HM_MSG="✔ 비밀번호 설정 완료"
+            ;;
+        2)
+            _hm_p "\n계정 등급 입력 (pro/pro1/pro2/dev/dev1/dev2/sup/sup1../server, 현재: %s): " "$_HM_GRADE"
+            IFS= read -r _in </dev/tty
+            if [ -n "$_in" ]; then
+                _in=$(printf '%s' "$_in" | tr 'A-Z' 'a-z' | tr -d ' ')
+                if [ "$(_hm_grade_traffic "$_in")" != "미지원" ]; then
+                    _HM_GRADE="$_in"
+                    _HM_MSG="✔ 등급 설정: ${_HM_GRADE} ($(_hm_grade_traffic "$_HM_GRADE"))"
+                else
+                    _HM_MSG="⚠ 지원하지 않는 등급입니다: $_in"
+                fi
+            fi
+            ;;
+        3)
+            _HM_MODE="mig"
+            _hm_p "\n이전 원본 서버 번호 또는 호스트명 (예: 51, say, 55, tom, 56, psy, 57, star, 60, lemon, 62, alma)\n"
+            if [ -f /etc/hosts.no ]; then
+                local _hlist
+                _hlist=$(awk '$1 ~ /^[0-9]+$/ {printf "%s(%s) ", $1, $2}' /etc/hosts.no 2>/dev/null | sed 's/\.byus\.net//g' | cut -c1-110)
+                [ -n "$_hlist" ] && _hm_p "  [서버목록] %s\n" "$_hlist"
+            fi
+            _hm_p "입력 (현재: %s, 'none'=해제): " "${_HM_FROM:-없음}"
+            IFS= read -r _in </dev/tty
+            if [ "$_in" = "none" ]; then
+                _HM_FROM=""
+                _HM_MODE="new"
+            elif [ -n "$_in" ]; then
+                _HM_FROM=$(printf '%s' "$_in" | tr -d ' ')
+                _hm_check_id
+                _HM_MSG="✔ 이전 원본 서버 설정: ${_HM_FROM} ([f] 키로 기존 설정 자동조회 가능)"
+            fi
+            ;;
+        4)
+            _hm_p "\n개인 도메인 입력 (공백 구분 다중 가능, 서브도메인=.sub.dom.com, 'none'=기본도메인)\n현재 [%s]: " "${_HM_DOMAIN:-기본}"
+            IFS= read -r _in </dev/tty
+            if [ "$_in" = "none" ]; then
+                _HM_DOMAIN=""
+                _HM_MSG="✔ 기본 도메인(${_HM_ID:-<id>}.byus.net)으로 설정"
+            elif [ -n "$_in" ]; then
+                _HM_DOMAIN=$(printf '%s' "$_in" | tr 'A-Z' 'a-z' | sed -e 's|https\?://||g' -e 's|,| |g' -e 's|/||g' -e 's/\bwww\.//g' -e 's/  */ /g' -e 's/^ *//;s/ *$//')
+                _HM_MSG="✔ 개인 도메인 설정: ${_HM_DOMAIN}"
+            fi
+            ;;
+        5)
+            _hm_p "\n고객 연락 이메일 입력 (필수, /root/userinfo & 셋팅메일 수신, 현재: %s): " "${_HM_UEMAIL:-없음}"
+            IFS= read -r _in </dev/tty
+            if [ -n "$_in" ]; then
+                _HM_UEMAIL=$(printf '%s' "$_in" | tr 'A-Z' 'a-z' | tr -d ' ')
+                _hm_check_uemail
+                case "$_HM_EMAIL_STATUS" in
+                    ok)   _HM_MSG="✔ 고객 이메일 확인: ${_HM_UEMAIL}" ;;
+                    typo) _HM_MSG="⚠ 오타 도메인 의심: ${_HM_UEMAIL} — 철자를 다시 확인하세요!" ;;
+                    *)    _HM_MSG="⚠ 이메일 형식이 올바르지 않습니다: ${_HM_UEMAIL}" ;;
+                esac
+            fi
+            ;;
+        6)
+            local _pdom="${_HM_DOMAIN%% *}"
+            _pdom="${_pdom#.}"
+            _hm_p "\n포워딩 메일 주소 (1:master@ 2:webmaster@ 3:admin@ 4:info@ 'none'=미설정 또는 직접입력)\n현재 [%s]: " "${_HM_EMAIL:-none}"
+            IFS= read -r _in </dev/tty
+            case "$_in" in
+                "") ;;
+                none|n|N) _HM_EMAIL="" ;;
+                1) [ -n "$_pdom" ] && _HM_EMAIL="master@${_pdom}" || _HM_EMAIL="master@" ;;
+                2) [ -n "$_pdom" ] && _HM_EMAIL="webmaster@${_pdom}" || _HM_EMAIL="webmaster@" ;;
+                3) [ -n "$_pdom" ] && _HM_EMAIL="admin@${_pdom}" || _HM_EMAIL="admin@" ;;
+                4) [ -n "$_pdom" ] && _HM_EMAIL="info@${_pdom}" || _HM_EMAIL="info@" ;;
+                *) _HM_EMAIL=$(printf '%s' "$_in" | tr 'A-Z' 'a-z') ;;
+            esac
+            _HM_MSG="✔ 포워딩 메일: ${_HM_EMAIL:-none}"
+            ;;
+        7)
+            _hm_p "\nMySQL DB 생성 [y/n] (현재: %s): " "$_HM_DB"
+            IFS= read -r _in </dev/tty
+            case "$_in" in
+                n|N) _HM_DB="n" ;;
+                y|Y) _HM_DB="y" ;;
+            esac
+            if [ "$_HM_DB" = "y" ]; then
+                _hm_p "커스텀 DB 이름 (Enter=계정명과 동일 [%s]): " "${_HM_DBNAME:-${_HM_ID:-<id>}}"
+                IFS= read -r _in </dev/tty
+                [ -n "$_in" ] && _HM_DBNAME="$_in"
+                _hm_p "커스텀 DB 비밀번호 (Enter=계정 비번과 동일): "
+                IFS= read -r _in </dev/tty
+                [ -n "$_in" ] && _HM_DBPASS="$_in"
+            fi
+            _HM_MSG="✔ DB 설정 갱신 (생성:${_HM_DB})"
+            ;;
+        8)
+            _hm_p "\nPHP 핸들러 선택 [auto / 72 / 74 / 83] (현재: %s): " "$_HM_PHP"
+            IFS= read -r _in </dev/tty
+            case "$_in" in
+                auto|72|74|83) _HM_PHP="$_in"; _HM_MSG="✔ PHP 핸들러: $_HM_PHP" ;;
+            esac
+            ;;
+        9)
+            _hm_p "\nismine.net 별칭 [auto / y / n] (현재: %s): " "$_HM_ISMINE"
+            IFS= read -r _in </dev/tty
+            case "$_in" in auto|y|n) _HM_ISMINE="$_in" ;; esac
+            _hm_p "byus.net ismine.zone DNS 자동 동기화 (--sync-ismine) [y/n] (현재: %s): " "$_HM_SYNC_ISMINE"
+            IFS= read -r _in </dev/tty
+            case "$_in" in y|Y) _HM_SYNC_ISMINE="y" ;; n|N) _HM_SYNC_ISMINE="n" ;; esac
+            _HM_MSG="✔ ismine 설정: 별칭=${_HM_ISMINE}, DNS동기화=${_HM_SYNC_ISMINE}"
+            ;;
+        10|11|12)
+            _hm_toggle_field "$_idx" 1
+            ;;
+        13)
+            _hm_p "\n홈 베이스 경로 (Enter=유지 [%s]): " "$_HM_HOMEDIR"
+            IFS= read -r _in </dev/tty
+            [ -n "$_in" ] && _HM_HOMEDIR="$_in"
+            _hm_p "등록일 강제지정 YYYYMMDD (Enter=유지 [%s], 'today'=오늘): " "${_HM_DATE:-오늘}"
+            IFS= read -r _in </dev/tty
+            if [ "$_in" = "today" ]; then
+                _HM_DATE=""
+            elif [ -n "$_in" ]; then
+                _HM_DATE="$_in"
+            fi
+            _hm_p "--force (/root/_idlist 중복검사 우회) [y/n] (현재: %s): " "$_HM_FORCE"
+            IFS= read -r _in </dev/tty
+            case "$_in" in y|Y) _HM_FORCE="y" ;; n|N) _HM_FORCE="n" ;; esac
+            _hm_check_id
+            _HM_MSG="✔ 고급 옵션 갱신 완료"
+            ;;
+    esac
+
+    _HM_DIRTY=1
+    tput civis 2>/dev/null
+}
+
+_hm_validate_before_run() {
+    if [ "$_HM_HAS_AI" != "1" ]; then
+        _HM_MSG="✖ /script/addon.ai 가 설치되어 있지 않습니다 ([o] 키로 /root/addon 사용 가능)"
+        return 1
+    fi
+    _hm_check_id
+    if [ "$_HM_ID_STATUS" != "ok" ]; then
+        _HM_MSG="✖ 계정 ID 를 확인하세요 (상태: ${_HM_ID_STATUS})"
+        return 1
+    fi
+    if [ -z "$_HM_PASS" ]; then
+        _HM_MSG="✖ 비밀번호가 비어 있습니다 ([g] 키로 랜덤 생성 가능)"
+        return 1
+    fi
+    _hm_check_uemail
+    if [ "$_HM_EMAIL_STATUS" != "ok" ]; then
+        _HM_MSG="✖ 고객 이메일(--uemail)을 확인하세요 (상태: ${_HM_EMAIL_STATUS})"
+        return 1
+    fi
+    return 0
+}
+
+_hm_run_dryrun() {
+    if ! _hm_validate_before_run; then
+        _HM_DIRTY=1
+        return 1
+    fi
+    _hm_build_args
+    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+    _hm_p "${_TUI_HDR_ACC} ◈ Dry-Run 미리보기 (시스템 변경 없음) \033[K${_TUI_RST}\n\n"
+    /script/addon.ai "${_HM_ARGS[@]}" --dry-run 2>&1
+    local _rc=$?
+    if [ "$_rc" -eq 0 ]; then
+        _HM_MSG="✔ Dry-Run 검증 통과! 이상 없으면 [x] 로 최종 셋팅을 실행하세요."
+    else
+        _HM_MSG="⚠ Dry-Run 중 오류 발생 (exit: ${_rc})"
+    fi
+    _hm_pause
+    _HM_DIRTY=1
+    tput civis 2>/dev/null
+}
+
+_hm_run_execute() {
+    if ! _hm_validate_before_run; then
+        _HM_DIRTY=1
+        return 1
+    fi
+    _hm_build_args
+    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+    _hm_p "${_TUI_HDR_ACC} ◈ 호스팅 계정 최종 셋팅 실행 확인 \033[K${_TUI_RST}\n\n"
+    _hm_p "  서버        : %s (No.%s / %s)\n" "$_HM_HOST" "$_HM_SVRNO" "$_HM_IP"
+    _hm_p "  모드        : %s\n" "$([ "$_HM_MODE" = "mig" ] && echo "이전/임시셋팅 (--from ${_HM_FROM})" || echo "신규 셋팅")"
+    _hm_p "  계정 / 비번 : \033[1;37m%s\033[0m / \033[1;33m%s\033[0m\n" "$_HM_ID" "$_HM_PASS"
+    _hm_p "  등급 / 트래픽: %s (%s)\n" "$_HM_GRADE" "$(_hm_grade_traffic "$_HM_GRADE")"
+    _hm_p "  도메인      : %s\n" "${_HM_DOMAIN:-${_HM_ID}.byus.net}"
+    _hm_p "  고객 이메일 : %s (셋팅메일 발송: %s)\n" "$_HM_UEMAIL" "$_HM_SEND_MAIL"
+    _hm_p "  MySQL DB    : %s | PHP: %s | ismine DNS동기화: %s\n\n" "$_HM_DB" "$_HM_PHP" "$_HM_SYNC_ISMINE"
+    _hm_p "  실행 명령   : \033[0;36m%s\033[0m\n\n" "$(_hm_cmd_preview)"
+    _hm_p "${_TUI_WARN}정말 이 설정으로 호스팅 계정을 생성할까요? [y/N]: ${_TUI_RST}"
+    local _yn=""
+    IFS= read -r _yn </dev/tty
+    case "$_yn" in
+        y|Y)
+            printf '\n'
+            /script/addon.ai "${_HM_ARGS[@]}"
+            local _rc=$?
+            if [ "$_rc" -eq 0 ]; then
+                _hm_p "\n${_TUI_OK}✔ 호스팅 계정 '${_HM_ID}' 셋팅이 완료되었습니다!${_TUI_RST}\n"
+                if [ -n "$_HM_DOMAIN" ] && command -v whois >/dev/null 2>&1; then
+                    local _first_dom="${_HM_DOMAIN%% *}"
+                    _first_dom="${_first_dom#.}"
+                    _hm_p "\n도메인 [%s] WHOIS/DNS 정보를 바로 확인할까요? [y/N]: " "$_first_dom"
+                    local _wo=""
+                    IFS= read -r _wo </dev/tty
+                    case "$_wo" in
+                        y|Y) whois "$_first_dom" 2>&1 | head -n 35 ;;
+                    esac
+                fi
+                _HM_MSG="✔ 계정 '${_HM_ID}' 셋팅 완료 (exit 0)"
+            else
+                _hm_p "\n${_TUI_ERR}✖ 셋팅 중 오류가 발생했습니다 (exit: ${_rc})${_TUI_RST}\n"
+                _HM_MSG="✖ 계정 '${_HM_ID}' 셋팅 실패 (exit: ${_rc})"
+            fi
+            _hm_pause
+            ;;
+        *)
+            _HM_MSG="ℹ 실행이 취소되었습니다."
+            ;;
+    esac
+    _HM_DIRTY=1
+    tput civis 2>/dev/null
+}
+
+_hm_run_legacy() {
+    if [ "$_HM_HAS_LEGACY" != "1" ]; then
+        _HM_MSG="⚠ /root/addon 파일이 이 서버에 없습니다."
+        _HM_DIRTY=1
+        return 1
+    fi
+    tput cnorm 2>/dev/null; stty sane 2>/dev/null; printf '\033[2J\033[H'
+    _hm_p "${_TUI_HDR_ACC} ◈ 레거시 /root/addon 직접 실행 (1차 DNS 존등록 / 대화형) \033[K${_TUI_RST}\n\n"
+    /root/addon
+    _HM_MSG="✔ /root/addon 실행 종료 후 hms 복귀"
+    _hm_pause
+    _HM_DIRTY=1
+    tput civis 2>/dev/null
+}
+
+hms() {
+    _hm_detect_env
+    _hm_reset_form
+    if [ -n "${1:-}" ]; then
+        _HM_ID=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -d ' ')
+        _hm_check_id
+    fi
+
+    if [ "$_HM_HAS_AI" = "1" ]; then
+        _HM_MSG="✔ Hosting Setup Studio 준비 완료 (↑↓+Enter 편집, [g] 랜덤비번, [p] Dry-Run, [x] 실행)"
+    elif [ "$_HM_HAS_LEGACY" = "1" ]; then
+        _HM_MSG="ℹ /script/addon.ai 없음 — [o] 키로 레거시 /root/addon 을 실행할 수 있습니다."
+    else
+        _HM_MSG="⚠ 이 서버에는 /script/addon.ai 및 /root/addon 이 설치되어 있지 않습니다."
+    fi
+
+    local _old_trap _k _k2 _k3
+    _old_trap=$(trap -p INT)
+    trap 'tput cnorm 2>/dev/null; stty sane 2>/dev/null; printf "\n"; return 0' INT
+
+    tput civis 2>/dev/null
+    printf '\033[2J\033[H'
+
+    while true; do
+        _hm_render_delta
+        stty -echo 2>/dev/null
+        IFS= read -rsn1 _k </dev/tty 2>/dev/null || break
+
+        if [ "$_k" = $'\x1b' ]; then
+            IFS= read -rsn1 -t 1 _k2 </dev/tty 2>/dev/null
+            if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                IFS= read -rsn1 -t 1 _k3 </dev/tty 2>/dev/null
+                case "$_k3" in
+                    A) [ "$_HM_CUR" -gt 0 ] && _HM_CUR=$((_HM_CUR - 1)) ;;
+                    B) [ "$_HM_CUR" -lt $((_hm_field_count - 1)) ] && _HM_CUR=$((_HM_CUR + 1)) ;;
+                    C) _hm_toggle_field "$_HM_CUR" 1 ;;
+                    D) _hm_toggle_field "$_HM_CUR" -1 ;;
+                    H) _HM_CUR=0 ;;
+                    F) _HM_CUR=$((_hm_field_count - 1)) ;;
+                esac
+            fi
+            continue
+        fi
+
+        case "$_k" in
+            q|Q) break ;;
+            k) [ "$_HM_CUR" -gt 0 ] && _HM_CUR=$((_HM_CUR - 1)) ;;
+            j) [ "$_HM_CUR" -lt $((_hm_field_count - 1)) ] && _HM_CUR=$((_HM_CUR + 1)) ;;
+            $'\t'|m|M)
+                if [ "$_HM_MODE" = "new" ]; then
+                    _HM_MODE="mig"
+                    _HM_MSG="✔ 모드 전환: 구서버 이전/임시셋팅 (--from)"
+                else
+                    _HM_MODE="new"
+                    _HM_MSG="✔ 모드 전환: 신규 계정 셋팅 (New)"
+                fi
+                _hm_check_id
+                _HM_DIRTY=1
+                ;;
+            " ")
+                _hm_toggle_field "$_HM_CUR" 1 || _hm_edit_field "$_HM_CUR"
+                ;;
+            "")
+                _hm_edit_field "$_HM_CUR"
+                ;;
+            g|G)
+                _HM_PASS=$(_hm_gen_password 12)
+                _HM_MSG="✔ 랜덤 비밀번호 자동 생성: ${_HM_PASS}"
+                _HM_DIRTY=1
+                ;;
+            f|F)
+                _hm_fetch_from_server
+                ;;
+            p|P)
+                _hm_run_dryrun
+                ;;
+            x|X)
+                _hm_run_execute
+                ;;
+            o|O)
+                _hm_run_legacy
+                ;;
+            r|R)
+                _hm_reset_form
+                _HM_MSG="✔ 입력 폼이 초기화되었습니다."
+                ;;
+            \?|h)
+                tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                _hm_p "${_TUI_HDR_ACC} ◈ Hosting Account Setup Studio [hms] 도움말 \033[K${_TUI_RST}\n\n"
+                _hm_p "  ${_TUI_KEY}[↑↓ / j / k]${_TUI_RST}  : 설정 항목 이동      ${_TUI_KEY}[Enter]${_TUI_RST}     : 현재 항목 값 편집\n"
+                _hm_p "  ${_TUI_KEY}[Space / ←→]${_TUI_RST}  : 등급/옵션 즉시 토글 ${_TUI_KEY}[Tab / m]${_TUI_RST}   : 신규 ↔ 이전(--from) 모드 전환\n"
+                _hm_p "  ${_TUI_KEY}[g]${_TUI_RST}           : 12자 랜덤 비번 생성 ${_TUI_KEY}[f]${_TUI_RST}         : 구서버 SSH 설정 자동조회\n"
+                _hm_p "  ${_TUI_KEY}[p]${_TUI_RST}           : Dry-Run 미리보기    ${_TUI_KEY}[x]${_TUI_RST}         : 최종 계정 셋팅 실행\n"
+                _hm_p "  ${_TUI_KEY}[o]${_TUI_RST}           : 레거시 /root/addon  ${_TUI_KEY}[r]${_TUI_RST}         : 폼 초기화   ${_TUI_KEY}[q]${_TUI_RST} : 종료\n\n"
+                _hm_p "  ${_TUI_DIM}※ 1차 네임서버(byus.net) 신규 도메인 DNS 존파일 등록은 [o] 키(/root/addon)를 사용하세요.${_TUI_RST}\n"
+                _hm_pause
+                _HM_DIRTY=1; tput civis 2>/dev/null
+                ;;
+        esac
+    done
+
+    tput cnorm 2>/dev/null
+    stty sane 2>/dev/null
+    [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+    printf '\n'
+}
+
+addon_tui() { hms "$@"; }
+
+# ==============================================================================
 # 상위 통합 TUI 관리 허브: tms (Unified TUI Control Center)
 # - 모든 Unified TUI 스튜디오(nms/dms/pms/ums/backup_tui/dkms/pxms)를 한 화면에서
 #   실시간 상태 요약과 함께 일괄 선택·실행(종료 후 자동 복귀)하는 마스터 허브
@@ -24856,7 +25860,18 @@ _tm_load_items() {
     _TM_BADGE[8]="$_sc_b"
     _TM_DESC[8]="Screen/Tmux 세션 접속·덤프·미리보기·원격명령·wipe·3창모니터 통합"
 
-    _TM_TOTAL=9
+    # 10. Hosting Account Setup Studio (hms)
+    local _hm_st="off" _hm_b="N/A (비호스팅)"
+    if [ -x /script/addon.ai ]; then
+        _hm_st="ready"; _hm_b="addon.ai OK"
+    elif [ -x /root/addon ]; then
+        _hm_st="ready"; _hm_b="addon Legacy"
+    fi
+    _TM_KEYS[9]="0"; _TM_FN[9]="hms"; _TM_NAMES[9]="Hosting Setup Studio [hms]"; _TM_STATE[9]="$_hm_st"
+    _TM_BADGE[9]="$_hm_b"
+    _TM_DESC[9]="호스팅 계정 신규/이전(--from) 셋팅·중복체크·랜덤비번·Dry-Run·addon.ai"
+
+    _TM_TOTAL=10
 }
 
 _tm_build_view() {
@@ -24932,7 +25947,7 @@ _tm_render_full() {
     printf '\033[H'
     _tm_p "${_TUI_HDR_ACC} ◈ Unified TUI Control Center [tms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}OS:%s  Load:%s  MEM:%s\033[K${_TUI_RST}\n" \
         "$_TM_HOST" "${_TM_OS:0:28}" "$_TM_LOAD" "$_TM_MEM"
-    _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: 9] ${_TUI_RST}  ${_TUI_INFO}원클릭 번호 [1~9] 또는 ↑↓ + Enter 로 진입 (종료 시 허브 자동 복귀)${_TUI_RST}\033[K\n"
+    _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: 10] ${_TUI_RST}  ${_TUI_INFO}원클릭 번호 [1~9,0] 또는 ↑↓ + Enter 로 진입 (종료 시 허브 자동 복귀)${_TUI_RST}\033[K\n"
     if [ -n "$_TM_SEARCH" ]; then
         _tm_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}──────────────────────────────────────────────${_TUI_RST}\033[K\n" "$_TM_SEARCH" "$_TM_VCNT"
     else
@@ -24956,8 +25971,8 @@ _tm_render_full() {
     done
 
     _tm_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
-    _tm_p "${_TUI_KEY}[Enter]${_TUI_RST}실행  ${_TUI_KEY}[1-9]${_TUI_RST}스튜디오 즉시점프  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[r]${_TUI_RST}상태새로고침  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q]${_TUI_RST}종료\033[K\n"
-    _tm_p "${_TUI_DIM}Direct CLI: nms(네트워크)·dms(데몬)·pms(패키지)·ums(사용자)·backup_tui(백업)·dkms(도커)·pxms(PVE)·lms(LAMP)·scms(세션)${_TUI_RST}\033[K\n"
+    _tm_p "${_TUI_KEY}[Enter]${_TUI_RST}실행  ${_TUI_KEY}[1-9,0]${_TUI_RST}스튜디오 즉시점프  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[r]${_TUI_RST}상태새로고침  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q]${_TUI_RST}종료\033[K\n"
+    _tm_p "${_TUI_DIM}Direct CLI: nms·dms·pms·ums·backup_tui·dkms·pxms·lms·scms·hms(호스팅셋팅)${_TUI_RST}\033[K\n"
     _tm_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_TM_MSG:-}"
     _TM_DIRTY=0
     _TM_PREV_CUR="$_TM_CUR"
@@ -25004,7 +26019,7 @@ tms() {
     _TM_DIRTY=1
     _tm_load_items
     _tm_build_view
-    _TM_MSG="✔ Unified TUI Hub 준비 완료 ([1~9] 즉시실행, ↑↓+Enter, / 검색, q 종료)"
+    _TM_MSG="✔ Unified TUI Hub 준비 완료 ([1~9,0] 즉시실행, ↑↓+Enter, / 검색, q 종료)"
 
     local _old_trap _k _k2 _k3 _idx
     _old_trap=$(trap -p INT)
@@ -25043,6 +26058,9 @@ tms() {
             1|2|3|4|5|6|7|8|9)
                 _tm_launch $((_k - 1))
                 ;;
+            0)
+                _tm_launch 9
+                ;;
             "")
                 if [ "$_TM_VCNT" -gt 0 ]; then
                     _idx="${_TM_VIEW[$_TM_CUR]}"
@@ -25063,7 +26081,7 @@ tms() {
             \?|h)
                 tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
                 _tm_p "${_TUI_HDR_ACC} ◈ Unified TUI Control Center [tms] 도움말 \033[K${_TUI_RST}\n\n"
-                _tm_p "  ${_TUI_KEY}[1~9]${_TUI_RST}     : 해당 Unified TUI 스튜디오 즉시 실행 (종료 시 tms 로 복귀)\n"
+                _tm_p "  ${_TUI_KEY}[1~9,0]${_TUI_RST}   : 해당 Unified TUI 스튜디오 즉시 실행 (종료 시 tms 로 복귀)\n"
                 _tm_p "  ${_TUI_KEY}[↑↓/j/k]${_TUI_RST}  : 스튜디오 선택 이동     ${_TUI_KEY}[Enter]${_TUI_RST} : 선택 스튜디오 실행\n"
                 _tm_p "  ${_TUI_KEY}[/]${_TUI_RST}       : 키워드 필터            ${_TUI_KEY}[ESC]${_TUI_RST}   : 검색 초기화\n"
                 _tm_p "  ${_TUI_KEY}[r]${_TUI_RST}       : 실시간 상태 새로고침   ${_TUI_KEY}[q]${_TUI_RST}     : 종료\n\n"
