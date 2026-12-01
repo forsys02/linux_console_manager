@@ -21379,7 +21379,8 @@ _nm_load_tab() {
             _NM_TOTAL=$((_NM_TOTAL + 1))
 
             # Connection count TOP by Remote IP (DDoS check)
-            if command -v ss >/dev/null 2>&1; then
+            # [주의] go.sh 에 ss() 함수가 별도 정의되어 있으므로 반드시 type -P / command ss 사용
+            if type -P ss >/dev/null 2>&1; then
                 while read -r _cnt _f1; do
                     [ -z "$_f1" ] && continue
                     _NM_IDS[$_NM_TOTAL]="ip_${_f1}"
@@ -21395,7 +21396,7 @@ _nm_load_tab() {
                     _NM_COL3[$_NM_TOTAL]="[B] 즉시차단(DROP)  [U] 차단해제  [Enter] 상세"
                     _NM_META[$_NM_TOTAL]="conn|${_f1}|${_cnt}"
                     _NM_TOTAL=$((_NM_TOTAL + 1))
-                done < <(ss -nt state established state syn-recv 2>/dev/null | awk 'NR>1 {ip=$4; sub(/^\[/,"",ip); sub(/\]:[0-9]+$/,"",ip); sub(/:[0-9]+$/,"",ip); if(ip!="" && ip!="127.0.0.1" && ip!="::1") c[ip]++} END{for(i in c) print c[i], i}' | sort -rn | head -n 15)
+                done < <(command ss -nt state established state syn-recv 2>/dev/null | awk 'NR>1 {ip=$NF; sub(/^\[/,"",ip); sub(/\]:[0-9]+$/,"",ip); sub(/:[0-9]+$/,"",ip); if(ip!="" && ip!="127.0.0.1" && ip!="::1") c[ip]++} END{for(i in c) print c[i], i}' | sort -rn | head -n 15)
 
                 # Listening ports
                 while read -r _f1 _f2 _f3; do
@@ -21407,7 +21408,7 @@ _nm_load_tab() {
                     _NM_COL3[$_NM_TOTAL]="${_f3:--}"
                     _NM_META[$_NM_TOTAL]="listen|${_f1}|${_f2} ${_f3}"
                     _NM_TOTAL=$((_NM_TOTAL + 1))
-                done < <(ss -tulnp 2>/dev/null | awk 'NR>1 {print $1, $5, $7}' | head -n 30)
+                done < <(command ss -tulnp 2>/dev/null | awk 'NR>1 {print $1, $5, $7}' | head -n 30)
             elif command -v netstat >/dev/null 2>&1; then
                 while read -r _f1 _f2 _f3; do
                     [ -z "$_f2" ] && continue
@@ -22284,7 +22285,7 @@ nms() {
                                 tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
                                 if [ "$_m1" = "conn" ]; then
                                     _nm_p '\033[1;36m◈ 원격 IP 연결 상세: %s (연결수: %s)\033[0m\n\n' "$_m2" "$_m3"
-                                    ss -nt 2>/dev/null | grep "$_m2" | head -n 40
+                                    command ss -nt 2>/dev/null | grep "$_m2" | head -n 40
                                 elif [ "$_m1" = "fw" ]; then
                                     _nm_p '\033[1;36m◈ 방화벽 상태 상세\033[0m\n\n'
                                     command -v ufw >/dev/null 2>&1 && ufw status verbose 2>/dev/null
@@ -22339,10 +22340,10 @@ nms() {
                             s)
                                 tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
                                 _nm_p '\033[1;36m◈ TCP 상태별 연결수 & 접속 IP TOP 20\033[0m\n\n'
-                                if command -v ss >/dev/null 2>&1; then
-                                    ss -s
+                                if type -P ss >/dev/null 2>&1; then
+                                    command ss -s
                                     echo
-                                    ss -nt | awk 'NR>1 {ip=$5; sub(/^\[/,"",ip); sub(/\]:[0-9]+$/,"",ip); sub(/:[0-9]+$/,"",ip); c[ip]++} END{for(i in c) printf "%5d  %s\n", c[i], i}' | sort -rn | head -n 20
+                                    command ss -nt | awk 'NR>1 {ip=$NF; sub(/^\[/,"",ip); sub(/\]:[0-9]+$/,"",ip); sub(/:[0-9]+$/,"",ip); c[ip]++} END{for(i in c) printf "%5d  %s\n", c[i], i}' | sort -rn | head -n 20
                                 else
                                     netstat -an | awk '/^tcp/{s[$6]++} END{for(k in s) printf "%-15s %d\n", k, s[k]}'
                                 fi
