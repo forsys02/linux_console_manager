@@ -15957,7 +15957,9 @@ _tui_read_key() {
     local _k="" _k2="" _k3="" _k4="" _tmo="0.05"
     [ "${BASH_VERSINFO[0]:-3}" -lt 4 ] && _tmo="1"
     _TUI_K=""
+    [ "${_TUI_ABORT:-0}" = "1" ] && { _TUI_K="QUIT"; return 0; }
     IFS= read -rsn1 _k </dev/tty || { _TUI_K="QUIT"; return 0; }
+    [ "${_TUI_ABORT:-0}" = "1" ] && { _TUI_K="QUIT"; return 0; }
     if [ "$_k" = $'\x1b' ]; then
         if IFS= read -rsn1 -t "$_tmo" _k2 </dev/tty; then
             if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
@@ -28073,11 +28075,11 @@ _fs_load_tab() {
 
     case "$_FS_TAB" in
         1) # Mounts & DF & Inode
-            df -P -i 2>/dev/null >"${_tmp}.i"
-            df -P -T -h 2>/dev/null >"${_tmp}.h"
+            LC_ALL=C df -P -i 2>/dev/null >"${_tmp}.i"
+            LC_ALL=C df -P -T -h 2>/dev/null >"${_tmp}.h"
             awk '
-                NR==FNR { if(NR>1 && NF>=6) ino[$6]=$5; next }
-                NR>1 && NF>=7 {
+                NR==FNR { if(FNR>1 && NF>=6) ino[$6]=$5; next }
+                FNR>1 && NF>=7 {
                     mp=$7; ip=(mp in ino)?ino[mp]:"-";
                     printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", mp, $2, $1, $4"/"$3, $6, ip, $5
                 }
@@ -28102,6 +28104,7 @@ _fs_load_tab() {
                 lsblk -P -o NAME,TYPE,SIZE,FSTYPE,MOUNTPOINT,MODEL 2>/dev/null >"$_tmp"
                 while IFS= read -r _line; do
                     [ -z "$_line" ] && continue
+                    case "$_line" in *'$('*|*'`'*) continue ;; esac
                     local NAME="" TYPE="" SIZE="" FSTYPE="" MOUNTPOINT="" MODEL=""
                     eval "$_line" 2>/dev/null
                     [ -z "$NAME" ] && continue
@@ -28355,7 +28358,8 @@ fsms() {
     _tui_detect_env
     _FS_TAB=1; _FS_CUR=0; _FS_TOP=0; _FS_SEARCH=""; _FS_MSG="✔ Filesystem & Storage Studio 준비 완료 ([1-5] 탭, ? 도움말)"
     local _old_trap=$(trap -p INT) _dirty=1 _prev_cur=0 _prev_top=0 _idx _id _meta _m1 _m2 _m3
-    trap '_tui_leave; printf "\n"; return 0' INT
+    _TUI_ABORT=0
+    trap '_TUI_ABORT=1' INT
     _tui_enter
     _fs_load_summary; _fs_load_tab; _fs_build_view
 
@@ -28721,7 +28725,15 @@ _sl_load_tab() {
 
         2) # ACME.sh & Certbot
             if [ -n "$_acme" ]; then
-                "$_acme" --list 2>/dev/null | awk 'NR>1 && $1!="" {printf "%s\t%s\t%s\n",$1,$4,$5}' >"$_tmp"
+                "$_acme" --list 2>/dev/null | awk 'NR>1 && $1!="" {
+                    cr=""; rn="";
+                    for(i=2;i<=NF;i++) {
+                        if($i ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/) {
+                            if(cr=="") cr=$i; else rn=$i;
+                        }
+                    }
+                    printf "%s\t%s\t%s\n", $1, (cr?cr:"-"), (rn?rn:"auto")
+                }' >"$_tmp"
                 while IFS=$'\t' read -r _dom _cr _rn; do
                     [ -z "$_dom" ] && continue
                     _sl_add_row "acme:${_dom}" "[ACME] ${_dom}" "갱신:${_rn:-auto}" "생성:${_cr:--} ([Enter]상세 [U]일괄갱신)" "ok" "acme|${_dom}|${_acme}"
@@ -28913,7 +28925,8 @@ sslms() {
     _tui_detect_env
     _SL_TAB=1; _SL_CUR=0; _SL_TOP=0; _SL_SEARCH=""; _SL_MSG="✔ SSL Certificate & Renewal Studio 준비 완료 ([1-5] 탭, ? 도움말)"
     local _old_trap=$(trap -p INT) _dirty=1 _prev_cur=0 _prev_top=0 _idx _id _meta _m1 _m2 _m3 _acme
-    trap '_tui_leave; printf "\n"; return 0' INT
+    _TUI_ABORT=0
+    trap '_TUI_ABORT=1' INT
     _tui_enter
     _sl_load_summary; _sl_load_tab; _sl_build_view
 
@@ -29280,13 +29293,19 @@ _pr_load_tab() {
             ;;
 
         4) # Active Logins & Listening Ports
-            w -h 2>/dev/null >"$_tmp"
-            while IFS= read -r _line; do
-                [ -z "$_line" ] && continue
-                local _lu=$(printf '%s' "$_line" | awk '{print $1}')
-                local _lt=$(printf '%s' "$_line" | awk '{print $2}')
-                local _lf=$(printf '%s' "$_line" | awk '{print $3}')
-                local _lw=$(printf '%s' "$_line" | awk '{$1=$2=$3=$4=$5=$6=$7=""; sub(/^[ \t]+/,""); print}')
+            LC_ALL=C w -h 2>/dev/null | awk 'NF>=3 {
+                u=$1;
+                if($2 ~ /^(pts\/|tty|console|:)/) {
+                    tty=$2; fr=$3; s=8;
+                } else {
+                    tty="-"; fr=$2; s=7;
+                }
+                cmd="";
+                for(i=s;i<=NF;i++) cmd=cmd (i>s?" ":"") $i;
+                printf "%s\t%s\t%s\t%s\n", u, tty, fr, cmd
+            }' >"$_tmp"
+            while IFS=$'\t' read -r _lu _lt _lf _lw; do
+                [ -z "$_lu" ] && continue
                 _pr_add_row "login:${_lu}:${_lt}" "[LOGIN] ${_lu}@${_lt}" "From:${_lf}" "Cmd: ${_lw}" "info" "login|${_lu}|${_lf}"
             done < "$_tmp"
             if command -v ss >/dev/null 2>&1; then
@@ -29434,7 +29453,8 @@ prms() {
     _tui_detect_env
     _PR_TAB=1; _PR_SORT="cpu"; _PR_CUR=0; _PR_TOP=0; _PR_SEARCH=""; _PR_MSG="✔ Process · Resource · Cron Studio 준비 완료 ([1-5] 탭, ? 도움말)"
     local _old_trap=$(trap -p INT) _dirty=1 _prev_cur=0 _prev_top=0 _idx _id _meta _m1 _m2 _m3
-    trap '_tui_leave; printf "\n"; return 0' INT
+    _TUI_ABORT=0
+    trap '_TUI_ABORT=1' INT
     _tui_enter
     _pr_load_summary; _pr_load_tab; _pr_build_view
 
@@ -29879,7 +29899,8 @@ clms() {
     _tui_detect_env
     _CL_TAB=1; _CL_CUR=0; _CL_TOP=0; _CL_SEARCH=""; _CL_MSG="✔ Cloud · Rclone · Remote Mount Studio 준비 완료 ([1-5] 탭, ? 도움말)"
     local _old_trap=$(trap -p INT) _dirty=1 _prev_cur=0 _prev_top=0 _idx _id _meta _m1 _m2 _m3
-    trap '_tui_leave; printf "\n"; return 0' INT
+    _TUI_ABORT=0
+    trap '_TUI_ABORT=1' INT
     _tui_enter
     _cl_load_summary; _cl_load_tab; _cl_build_view
 
@@ -30104,9 +30125,16 @@ EOF
                                 fn:ncp|fn:ncpr|fn:ncpzip)
                                     _tui_leave
                                     local _fn="${_id#fn:}" _a1="" _a2="" _a3="" _a4=""
-                                    printf '호스트/원본(arg1): '; IFS= read -r _a1 </dev/tty
-                                    printf '경로(arg2): '; IFS= read -r _a2 </dev/tty
-                                    printf '대상경로(arg3): '; IFS= read -r _a3 </dev/tty
+                                    if [ "$_fn" = "ncpr" ]; then
+                                        printf '로컬 원본 경로: '; IFS= read -r _a1 </dev/tty
+                                        printf '원격 호스트: '; IFS= read -r _a2 </dev/tty
+                                        printf '원격 대상 경로: '; IFS= read -r _a3 </dev/tty
+                                    else
+                                        printf '원격 호스트: '; IFS= read -r _a1 </dev/tty
+                                        printf '원격 원본 경로: '; IFS= read -r _a2 </dev/tty
+                                        printf '로컬 대상 경로 [/backup]: '; IFS= read -r _a3 </dev/tty
+                                        [ -z "$_a3" ] && [ "$_fn" = "ncpzip" ] && _a3="/backup"
+                                    fi
                                     printf '포트 [22]: '; IFS= read -r _a4 </dev/tty; [ -z "$_a4" ] && _a4="22"
                                     [ -n "$_a1" ] && [ -n "$_a2" ] && "$_fn" "$_a1" "$_a2" "$_a3" "$_a4"
                                     _tui_pause; _tui_enter
@@ -30387,7 +30415,8 @@ ssms() {
     _tui_detect_env
     _SS_TAB=1; _SS_CUR=0; _SS_TOP=0; _SS_SEARCH=""; _SS_MSG="✔ SSH Bookmarks · Keys · Tunnels Studio 준비 완료 ([1-5] 탭, ? 도움말)"
     local _old_trap=$(trap -p INT) _dirty=1 _prev_cur=0 _prev_top=0 _idx _id _meta _m1 _m2 _m3
-    trap '_tui_leave; printf "\n"; return 0' INT
+    _TUI_ABORT=0
+    trap '_TUI_ABORT=1' INT
     _tui_enter
     _ss_load_summary; _ss_load_tab; _ss_build_view
 
@@ -30785,7 +30814,8 @@ pdms() {
     _tui_detect_env
     _PD_TAB=1; _PD_CUR=0; _PD_TOP=0; _PD_SEARCH=""; _PD_MSG="✔ Podman & PHP4 Legacy Studio 준비 완료 ([1-5] 탭)"
     local _old_trap=$(trap -p INT) _dirty=1 _prev_cur=0 _prev_top=0 _idx _id _meta _m1 _m2 _m3
-    trap '_tui_leave; printf "\n"; return 0' INT
+    _TUI_ABORT=0
+    trap '_TUI_ABORT=1' INT
     _tui_enter
     _pd_load_summary; _pd_load_tab; _pd_build_view
 
@@ -30889,12 +30919,17 @@ _bm_add_script() {
     fi
 }
 
-_bm_load_summary() {
+_bm_count_installed() {
     local _cnt=0 _p
-    for _p in /script/set410 /script/addon.ai /script/chgsvr /script/byus-ssl-host-add /script/starnfs /script/ibr /script/daemonwatch /script/traffic_guard /script/traffic_report /script/disk_over_mail /script/deldomain /script/mount_drives.sh /script/rrr /root/scppallc /bin/pass /script/treset /script/bora_sync /script/bora_standby; do
+    for _p in /script/addon.ai /script/chgsvr /script/deldomain /script/byus-ssl-host-add /script/byus-ssl-dashboard /script/set410 /script/ibr /script/traffic_guard /script/traffic_report /bin/pass /script/treset /script/disk_over_mail /script/starnfs /script/mount_drives.sh /script/daemonwatch /root/scppallc /script/rrr /script/bora_sync /script/bora_standby; do
         [ -x "$_p" ] && _cnt=$((_cnt + 1))
     done
-    _BM_SUM="BYUS Scripts:${_cnt}/18 Installed  Host:${_TUI_HOST}"
+    printf '%s' "$_cnt"
+}
+
+_bm_load_summary() {
+    local _cnt=$(_bm_count_installed)
+    _BM_SUM="BYUS Scripts:${_cnt}/19 Installed  Host:${_TUI_HOST}"
 }
 
 _bm_load_tab() {
@@ -30908,6 +30943,7 @@ _bm_load_tab() {
             done <<'EOF'
 /script/addon.ai|addon.ai (호스팅 계정 생성/이전)|신규 계정 셋팅 및 구서버 이전(--from)|--help
 /script/chgsvr|chgsvr (서버 간 계정 이전)|타 서버 계정 마이그레이션|
+/script/deldomain|deldomain (도메인 해제/원복)|계정 도메인 해제 및 byus.net 원복|
 /script/byus-ssl-host-add|byus-ssl-host-add (원스톱 SSL)|무료 SSL 발급 + 443 적용|
 /script/byus-ssl-dashboard|byus-ssl-dashboard (SSL 대시보드)|KST·D-Day·프록시·와일드카드 점검|
 /script/set410|set410 (특정 사이트 DDoS 차단)|2단계 HTTP 410 차단/해제|status
@@ -31039,7 +31075,8 @@ bms() {
     _tui_detect_env
     _BM_TAB=1; _BM_CUR=0; _BM_TOP=0; _BM_SEARCH=""; _BM_MSG="✔ BYUS Server Ops Studio 준비 완료 ([Enter]실행 [v]스크립트보기)"
     local _old_trap=$(trap -p INT) _dirty=1 _prev_cur=0 _prev_top=0 _idx _meta _m1 _m2 _m3
-    trap '_tui_leave; printf "\n"; return 0' INT
+    _TUI_ABORT=0
+    trap '_TUI_ABORT=1' INT
     _tui_enter
     _bm_load_summary; _bm_load_tab; _bm_build_view
 
@@ -31107,7 +31144,8 @@ lamams() {
     _tui_detect_env
     local _old_trap=$(trap -p INT) _cur=0 _dirty=1 _m _sz _mod _st _svc="OFF" _gpu="CPU"
     local _names=() _sizes=() _mods=() _cnt=0 _tmp="/tmp/.go_lama_$$"
-    trap '_tui_leave; rm -f "$_tmp" 2>/dev/null; printf "\n"; return 0' INT
+    _TUI_ABORT=0
+    trap '_TUI_ABORT=1; rm -f "$_tmp" 2>/dev/null' INT
     _tui_enter
 
     while true; do
@@ -31581,11 +31619,9 @@ _tm_load_items() {
     _TM_DESC[16]="Podman컨테이너·이미지·Pod·Quadlet·Alma9 PHP4 레거시 격리호스팅"
 
     # 18. BYUS Server Ops & Apps Studio (bms)
-    local _bm_st="off" _bm_b="비BYUS" _bm_c=0 _bm_p
-    for _bm_p in /script/set410 /script/addon.ai /script/chgsvr /script/byus-ssl-host-add /script/starnfs /script/daemonwatch /script/traffic_guard /root/scppallc; do
-        [ -x "$_bm_p" ] && _bm_c=$((_bm_c + 1))
-    done
-    [ "$_bm_c" -gt 0 ] && { _bm_st="ready"; _bm_b="Apps:${_bm_c} OK"; }
+    local _bm_st="off" _bm_b="비BYUS" _bm_c=0
+    _bm_c=$(_bm_count_installed)
+    [ "${_bm_c:-0}" -gt 0 ] && { _bm_st="ready"; _bm_b="Apps:${_bm_c}/19 OK"; }
     _TM_KEYS[17]="i"; _TM_FN[17]="bms"; _TM_NAMES[17]="BYUS Server Ops Studio [bms]"; _TM_STATE[17]="$_bm_st"
     _TM_BADGE[17]="$_bm_b"
     _TM_DESC[17]="BYUS자체도구(set410·addon·chgsvr·traffic·starnfs·scppallc·스탠바이)"
