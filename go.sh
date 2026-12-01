@@ -11831,9 +11831,9 @@ _dm_render_footer() {
         printf '\033[1;33m %s\033[0m\033[K' "$_DM_MSG"
     else
         if [ "$_DM_ENC" = "euckr" ]; then
-            printf ' \033[0;37m[Up/Dn]이동 [Lt/Rt/PgUpDn]페이지 [Space]토글 [e/Enter]설정vi2 [s]시작 [x]중지 [r]재시작 [i]로그 [/]검색 [f]필터 [u/U]원복 [q]종료\033[0m\033[K'
+            printf ' \033[0;37m[Up/Dn]이동 [Lt/Rt/PgUpDn]페이지 [Space]토글 [e/Enter]설정vi2 [s]시작 [x]중지 [r]재시작 [i]로그 [/]검색 [f]필터 [u/U]원복 [q/ESC]종료\033[0m\033[K'
         else
-            printf ' \033[0;37m[↑↓]이동 [←→/PgUpDn]페이지 [Space]토글 [e/Enter]설정vi2 [s]시작 [x]중지 [r]재시작 [i]로그 [/]검색 [f]필터 [u/U]원복 [q]종료\033[0m\033[K'
+            printf ' \033[0;37m[↑↓]이동 [←→/PgUpDn]페이지 [Space]토글 [e/Enter]설정vi2 [s]시작 [x]중지 [r]재시작 [i]로그 [/]검색 [f]필터 [u/U]원복 [q/ESC]종료\033[0m\033[K'
         fi
     fi
 }
@@ -11991,8 +11991,16 @@ dms() {
         IFS= read -rsn1 _k </dev/tty 2>/dev/null || break
 
         if [ "$_k" = $'\033' ]; then
+            _x=""
             IFS= read -rsn1 -t "$_esc_t" _x </dev/tty 2>/dev/null
             if [ -z "$_x" ] || [ "$_x" = $'\033' ]; then
+                if [ -n "$_DM_SEARCH" ]; then
+                    _DM_SEARCH=""
+                    _DM_CUR=0; _DM_TOP=0
+                    _dm_build_view
+                    _DM_DIRTY=1
+                    continue
+                fi
                 _k="q"
             elif [ "$_x" = "[" ] || [ "$_x" = "O" ]; then
                 IFS= read -rsn1 -t "$_esc_t" _x </dev/tty 2>/dev/null
@@ -13452,9 +13460,9 @@ _pm_render_footer() {
         printf '\033[1;33m %s\033[0m\033[K' "$_PM_MSG"
     else
         if [ "$_PM_MODE" = "repos" ]; then
-            printf ' \033[0;37m[1]설치 [2]업뎃 [3]원격 [4]레포 | [Space]토글 [e]vi2 [a]추가 [c]캐시 [o]폴더 [/]검색 [f]필터 [?]도움 [q]종료\033[0m\033[K'
+            printf ' \033[0;37m[1]설치 [2]업뎃 [3]원격 [4]레포 | [Space]토글 [e]vi2 [a]추가 [c]캐시 [o]폴더 [/]검색 [f]필터 [?]도움 [q/ESC]종료\033[0m\033[K'
         else
-            printf ' \033[0;37m[1]설치 [2]업뎃 [3]원격 [4]레포 | [s]검색 [i]설치 [d]삭제 [v]상세 [l]파일 [w]역검색 [U]전체업뎃 [c]캐시 [?]도움 [q]종료\033[0m\033[K'
+            printf ' \033[0;37m[1]설치 [2]업뎃 [3]원격 [4]레포 | [s]검색 [i]설치 [d]삭제 [v]상세 [l]파일 [w]역검색 [U]전체업뎃 [c]캐시 [?]도움 [q/ESC]종료\033[0m\033[K'
         fi
     fi
 }
@@ -15370,9 +15378,9 @@ _um_render_footer() {
         printf '\033[1;33m %s\033[0m\033[K' "$_UM_MSG"
     else
         if [ "$_UM_HOSTING" -eq 1 ]; then
-            printf ' \033[0;37m[Enter]상세 [Space]잠금 [u]Unban [p]비번리셋 [d]DB/홈 [H]호스팅 [N]호스팅셋팅 [g]그룹 [a]추가 [x]삭제 [/]검색 [f]필터 [r]갱신 [?]도움 [q]종료\033[0m\033[K'
+            printf ' \033[0;37m[Enter]상세 [Space]잠금 [u]Unban [p]비번리셋 [d]DB/홈 [H]호스팅 [N]호스팅셋팅 [g]그룹 [a]추가 [x]삭제 [/]검색 [f]필터 [r]갱신 [?]도움 [q/ESC]종료\033[0m\033[K'
         else
-            printf ' \033[0;37m[Enter]상세 [Space]잠금 [u]Unban [p]비번리셋 [d]DB/홈 [g]그룹 [a]추가 [x]삭제 [/]검색 [f]필터 [r]갱신 [?]도움 [q]종료\033[0m\033[K'
+            printf ' \033[0;37m[Enter]상세 [Space]잠금 [u]Unban [p]비번리셋 [d]DB/홈 [g]그룹 [a]추가 [x]삭제 [/]검색 [f]필터 [r]갱신 [?]도움 [q/ESC]종료\033[0m\033[K'
         fi
     fi
 }
@@ -15780,12 +15788,12 @@ _tui_poll_tab_load() {
             case $((_tick % 4)) in
                 0) _sp="|" ;; 1) _sp="/" ;; 2) _sp="-" ;; 3) _sp='\' ;;
             esac
-            "$_pfn" '\r\033[1;33m[%s] 데이터 불러오는 중... ([<-/->/Tab/1-%s] 즉시이동  [q] 종료)\033[K\033[0m' "$_sp" "$_max"
+            "$_pfn" '\r\033[1;33m[%s] 데이터 불러오는 중... ([<-/->/Tab/1-%s] 즉시이동  [q/ESC] 종료)\033[K\033[0m' "$_sp" "$_max"
         else
             case $((_tick % 6)) in
                 0) _sp="⠋" ;; 1) _sp="⠙" ;; 2) _sp="⠹" ;; 3) _sp="⠸" ;; 4) _sp="⠼" ;; 5) _sp="⠴" ;;
             esac
-            "$_pfn" '\r\033[1;33m%s 데이터 불러오는 중... ([←→/Tab/1-%s] 다른 탭으로 즉시 이동  [q] 종료)\033[K\033[0m' "$_sp" "$_max"
+            "$_pfn" '\r\033[1;33m%s 데이터 불러오는 중... ([←→/Tab/1-%s] 다른 탭으로 즉시 이동  [q/ESC] 종료)\033[K\033[0m' "$_sp" "$_max"
         fi
         _tick=$((_tick + 1))
 
@@ -15794,7 +15802,9 @@ _tui_poll_tab_load() {
             if [ "$_k" = $'\x1b' ]; then
                 _k2=""
                 IFS= read -rsn1 -t "$_tmo" _k2 </dev/tty
-                if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                if [ -z "$_k2" ] || [ "$_k2" = $'\x1b' ]; then
+                    _TUI_POLL_ACT="quit"; return 0
+                elif [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
                     _k3=""
                     IFS= read -rsn1 -t "$_tmo" _k3 </dev/tty
                     case "$_k3" in
@@ -16278,7 +16288,7 @@ _dk_render_full() {
         6) _dk_p '\033[1;32m[Enter/t]\033[0m실시간Stats \033[1;36m[i]\033[0m디스크점유(df-v) \033[1;35m[x]\033[0mSystemPrune \033[1;33m[B]\033[0m빌드캐시정리 \033[1;31m[R]\033[0m데몬재시작\033[K\n' ;;
         7) _dk_p '\033[1;33m[Enter]\033[0m선택한 Docker 메뉴 실행 (종료 후 dkms 복귀)  \033[1;32m[s]\033[0mHub검색/랭크/설치  \033[1;36m[/]\033[0m필터\033[K\n' ;;
     esac
-    _dk_p '\033[0;37m[↑↓]이동 [←→/Tab/1-7]탭전환 [w]웹URL [/]검색 [r]새로고침 [?]도움말 [q]종료\033[0m\033[K\n'
+    _dk_p '\033[0;37m[↑↓]이동 [←→/Tab/1-7]탭전환 [w]웹URL [/]검색 [r]새로고침 [?]도움말 [q/ESC]종료\033[0m\033[K\n'
     _dk_p '\033[1;32m%s\033[0m\033[K' "${_DK_MSG:-}"
     _DK_DIRTY=0
     _DK_PREV_CUR="$_DK_CUR"
@@ -16934,7 +16944,8 @@ dkms() {
     _DK_CNT_RUN="-"; _DK_CNT_STOP="-"; _DK_CNT_IMG="-"; _DK_CNT_VOL="-"; _DK_CNT_NET="-"
     _DK_DIRTY=1
 
-    local _old_trap _k _k2 _k3 _idx _ans _img _ndir
+    local _old_trap _k _k2 _k3 _idx _ans _img _ndir _esc_t=1
+    [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && _esc_t=0.25
     _old_trap=$(trap -p INT)
     trap '_tui_bg_cleanup "$_DK_BG_PID" "$_DK_BG_TMP"; tput cnorm 2>/dev/null; stty sane 2>/dev/null; printf "\n"; return 0' INT
 
@@ -16957,24 +16968,27 @@ dkms() {
 
         # Arrow / Page / Home / End escape sequences
         if [ "$_k" = $'\x1b' ]; then
-            IFS= read -rsn1 -t 1 _k2 </dev/tty
-            if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
-                IFS= read -rsn1 -t 1 _k3 </dev/tty
+            _k2="" _k3=""
+            IFS= read -rsn1 -t "$_esc_t" _k2 </dev/tty 2>/dev/null
+            if [ -z "$_k2" ] || [ "$_k2" = $'\x1b' ]; then
+                # Standalone Esc: 검색어 있으면 먼저 해제, 없으면 종료
+                if [ -n "$_DK_SEARCH" ]; then
+                    _DK_SEARCH=""; _DK_CUR=0; _DK_TOP=0; _dk_build_view; _DK_DIRTY=1
+                    continue
+                fi
+                break
+            elif [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                IFS= read -rsn1 -t "$_esc_t" _k3 </dev/tty 2>/dev/null
                 case "$_k3" in
                     A) [ "$_DK_CUR" -gt 0 ] && _DK_CUR=$((_DK_CUR - 1)) ;;
                     B) [ "$_DK_CUR" -lt $((_DK_VCNT - 1)) ] && _DK_CUR=$((_DK_CUR + 1)) ;;
                     C) _DK_TAB=$((_DK_TAB % 7 + 1)); _DK_CUR=0; _DK_TOP=0; _DK_SEARCH=""; _dk_load_tab_async; [ "$_DK_REQ_QUIT" = "1" ] && break ;;
                     D) _DK_TAB=$(( (_DK_TAB + 5) % 7 + 1 )); _DK_CUR=0; _DK_TOP=0; _DK_SEARCH=""; _dk_load_tab_async; [ "$_DK_REQ_QUIT" = "1" ] && break ;;
-                    5) IFS= read -rsn1 -t 1 _ </dev/tty; _DK_CUR=$((_DK_CUR - _DK_PAGE)); [ "$_DK_CUR" -lt 0 ] && _DK_CUR=0; _DK_DIRTY=1 ;;
-                    6) IFS= read -rsn1 -t 1 _ </dev/tty; _DK_CUR=$((_DK_CUR + _DK_PAGE)); [ "$_DK_CUR" -ge "$_DK_VCNT" ] && _DK_CUR=$((_DK_VCNT > 0 ? _DK_VCNT - 1 : 0)); _DK_DIRTY=1 ;;
+                    5) IFS= read -rsn1 -t "$_esc_t" _ </dev/tty 2>/dev/null; _DK_CUR=$((_DK_CUR - _DK_PAGE)); [ "$_DK_CUR" -lt 0 ] && _DK_CUR=0; _DK_DIRTY=1 ;;
+                    6) IFS= read -rsn1 -t "$_esc_t" _ </dev/tty 2>/dev/null; _DK_CUR=$((_DK_CUR + _DK_PAGE)); [ "$_DK_CUR" -ge "$_DK_VCNT" ] && _DK_CUR=$((_DK_VCNT > 0 ? _DK_VCNT - 1 : 0)); _DK_DIRTY=1 ;;
                     H) _DK_CUR=0; _DK_DIRTY=1 ;;
                     F) _DK_CUR=$((_DK_VCNT > 0 ? _DK_VCNT - 1 : 0)); _DK_DIRTY=1 ;;
                 esac
-            else
-                # Standalone Esc clears search filter
-                if [ -n "$_DK_SEARCH" ]; then
-                    _DK_SEARCH=""; _DK_CUR=0; _DK_TOP=0; _dk_build_view; _DK_DIRTY=1
-                fi
             fi
             continue
         fi
@@ -19218,7 +19232,7 @@ _px_render_full() {
         5) _px_p '\033[1;33m[Enter/i]\033[0mTask로그 \033[1;36m[c]\033[0m클러스터(pvecm) \033[1;32m[t]\033[0m실시간모니터 \033[1;35m[l]\033[0mPVE/fail2ban로그 \033[1;31m[S]\033[0m서비스재시작\033[K\n' ;;
         6) _px_p '\033[1;33m[Enter]\033[0m선택한 Proxmox 고급 메뉴 실행 (종료 후 pxms 자동 복귀)  \033[1;36m[/]\033[0m키워드검색\033[K\n' ;;
     esac
-    _px_p '\033[0;37m[↑↓]이동 [←→/Tab/1-6]탭전환 [/]검색 [r]새로고침 [?]도움말 [q]종료\033[0m\033[K\n'
+    _px_p '\033[0;37m[↑↓]이동 [←→/Tab/1-6]탭전환 [/]검색 [r]새로고침 [?]도움말 [q/ESC]종료\033[0m\033[K\n'
     _px_p '\033[1;32m%s\033[0m\033[K' "${_PX_MSG:-}"
     _PX_DIRTY=0
     _PX_PREV_CUR="$_PX_CUR"
@@ -19772,7 +19786,8 @@ pxms() {
     _PX_CNT_RUN="-"; _PX_CNT_STOP="-"; _PX_CNT_VM="-"; _PX_CNT_CT="-"; _PX_LOAD="-"; _PX_MEM_PCT="-"
     _PX_DIRTY=1
 
-    local _old_trap _k _k2 _k3 _idx _ans _meta _t _n _id _sn _stg _vol _fmt _upid _newid _def_sn _desc _tkey _vms
+    local _old_trap _k _k2 _k3 _idx _ans _meta _t _n _id _sn _stg _vol _fmt _upid _newid _def_sn _desc _tkey _vms _esc_t=1
+    [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && _esc_t=0.25
     _old_trap=$(trap -p INT)
     trap '_tui_bg_cleanup "$_PX_BG_PID" "$_PX_BG_TMP"; tput cnorm 2>/dev/null; stty sane 2>/dev/null; printf "\n"; return 0' INT
 
@@ -19795,23 +19810,26 @@ pxms() {
 
         # Arrow / Page / Home / End escape sequences
         if [ "$_k" = $'\x1b' ]; then
-            IFS= read -rsn1 -t 1 _k2 </dev/tty
-            if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
-                IFS= read -rsn1 -t 1 _k3 </dev/tty
+            _k2="" _k3=""
+            IFS= read -rsn1 -t "$_esc_t" _k2 </dev/tty 2>/dev/null
+            if [ -z "$_k2" ] || [ "$_k2" = $'\x1b' ]; then
+                if [ -n "$_PX_SEARCH" ]; then
+                    _PX_SEARCH=""; _PX_CUR=0; _PX_TOP=0; _px_build_view; _PX_DIRTY=1
+                    continue
+                fi
+                break
+            elif [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                IFS= read -rsn1 -t "$_esc_t" _k3 </dev/tty 2>/dev/null
                 case "$_k3" in
                     A) [ "$_PX_CUR" -gt 0 ] && _PX_CUR=$((_PX_CUR - 1)) ;;
                     B) [ "$_PX_CUR" -lt $((_PX_VCNT - 1)) ] && _PX_CUR=$((_PX_CUR + 1)) ;;
                     C) _PX_TAB=$((_PX_TAB % 6 + 1)); _PX_CUR=0; _PX_TOP=0; _PX_SEARCH=""; _px_load_tab_async; [ "$_PX_REQ_QUIT" = "1" ] && break ;;
                     D) _PX_TAB=$(( (_PX_TAB + 4) % 6 + 1 )); _PX_CUR=0; _PX_TOP=0; _PX_SEARCH=""; _px_load_tab_async; [ "$_PX_REQ_QUIT" = "1" ] && break ;;
-                    5) IFS= read -rsn1 -t 1 _ </dev/tty; _PX_CUR=$((_PX_CUR - _PX_PAGE)); [ "$_PX_CUR" -lt 0 ] && _PX_CUR=0; _PX_DIRTY=1 ;;
-                    6) IFS= read -rsn1 -t 1 _ </dev/tty; _PX_CUR=$((_PX_CUR + _PX_PAGE)); [ "$_PX_CUR" -ge "$_PX_VCNT" ] && _PX_CUR=$((_PX_VCNT > 0 ? _PX_VCNT - 1 : 0)); _PX_DIRTY=1 ;;
+                    5) IFS= read -rsn1 -t "$_esc_t" _ </dev/tty 2>/dev/null; _PX_CUR=$((_PX_CUR - _PX_PAGE)); [ "$_PX_CUR" -lt 0 ] && _PX_CUR=0; _PX_DIRTY=1 ;;
+                    6) IFS= read -rsn1 -t "$_esc_t" _ </dev/tty 2>/dev/null; _PX_CUR=$((_PX_CUR + _PX_PAGE)); [ "$_PX_CUR" -ge "$_PX_VCNT" ] && _PX_CUR=$((_PX_VCNT > 0 ? _PX_VCNT - 1 : 0)); _PX_DIRTY=1 ;;
                     H) _PX_CUR=0; _PX_DIRTY=1 ;;
                     F) _PX_CUR=$((_PX_VCNT > 0 ? _PX_VCNT - 1 : 0)); _PX_DIRTY=1 ;;
                 esac
-            else
-                if [ -n "$_PX_SEARCH" ]; then
-                    _PX_SEARCH=""; _PX_CUR=0; _PX_TOP=0; _px_build_view; _PX_DIRTY=1
-                fi
             fi
             continue
         fi
@@ -20845,7 +20863,7 @@ _btui_render() {
     else
         printf '\033[K\n'
     fi
-    _btui_tr_into ' ↑↓/jk:이동  ←→/Tab:좌우전환  1/2:패널  Enter:실행  s:screen토글  ?:도움말  q:종료' ' ↑↓/jk:Move  ←→/Tab:Switch Pane  1/2:Pane  Enter:Run  s:Screen  ?:Help  q:Quit'
+    _btui_tr_into ' ↑↓/jk:이동  ←→/Tab:좌우전환  1/2:패널  Enter:실행  s:screen토글  ?:도움말  q/ESC:종료' ' ↑↓/jk:Move  ←→/Tab:Switch Pane  1/2:Pane  Enter:Run  s:Screen  ?:Help  q/ESC:Quit'
     _btui_fit_into "$_BTUI_TR_OUT" "$_w"
     printf '\033[2m%s\033[0m\033[K' "$_BTUI_FIT_OUT"
     printf '\033[J'
@@ -20919,7 +20937,7 @@ _btui_render_detail_at() {
         printf '\033[K\n'
     fi
     local _fkey
-    _fkey="$(_btui_tr ' ↑↓/jk:이동  ←→/Tab:좌우전환  1/2:패널  Enter:실행  s:screen토글  ?:도움말  q:종료' ' ↑↓/jk:Move  ←→/Tab:Switch Pane  1/2:Pane  Enter:Run  s:Screen  ?:Help  q:Quit')"
+    _fkey="$(_btui_tr ' ↑↓/jk:이동  ←→/Tab:좌우전환  1/2:패널  Enter:실행  s:screen토글  ?:도움말  q/ESC:종료' ' ↑↓/jk:Move  ←→/Tab:Switch Pane  1/2:Pane  Enter:Run  s:Screen  ?:Help  q/ESC:Quit')"
     _btui_p '\033[2m%s\033[0m' "$(_btui_fit_cell "$_fkey" "$_w")"
     printf '\033[J'
 }
@@ -21017,9 +21035,13 @@ backup_tui() {
         IFS= read -rsn1 _k </dev/tty
 
         if [ "$_k" = $'\x1b' ]; then
-            IFS= read -rsn1 -t "$_esc_t" _k2 </dev/tty
-            if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
-                IFS= read -rsn1 -t "$_esc_t" _k3 </dev/tty
+            _k2="" _k3=""
+            IFS= read -rsn1 -t "$_esc_t" _k2 </dev/tty 2>/dev/null
+            if [ -z "$_k2" ] || [ "$_k2" = $'\x1b' ]; then
+                # 단독 ESC 키 -> 종료
+                break
+            elif [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                IFS= read -rsn1 -t "$_esc_t" _k3 </dev/tty 2>/dev/null
                 case "$_k3" in
                     A)
                         if [ "$_BTUI_PANE" = "0" ]; then
@@ -21038,9 +21060,6 @@ backup_tui() {
                     C) _BTUI_PANE=1; _BTUI_DIRTY=1 ;;
                     D) _BTUI_PANE=0; _BTUI_DIRTY=1 ;;
                 esac
-            else
-                # 단독 ESC 키 -> 종료
-                break
             fi
             continue
         fi
@@ -21770,7 +21789,7 @@ _nm_render_full() {
         5) _nm_p "${_TUI_KEY}[Enter/i]${_TUI_RST}상세/Ping ${_TUI_OK}[u]${_TUI_RST}Tailscale Up ${_TUI_ERR}[d]${_TUI_RST}Down ${_TUI_KEY}[p]${_TUI_RST}Peer Ping ${_TUI_KEY}[m]${_TUI_RST}Tailscale서브메뉴[ts]\033[K\n" ;;
         6) _nm_p "${_TUI_KEY}[Enter]${_TUI_RST}선택한 네트워크 서브메뉴/명령 실행 (종료 후 nms 자동 복귀)  ${_TUI_KEY}[/]${_TUI_RST}키워드검색\033[K\n" ;;
     esac
-    _nm_p "${_TUI_DIM}[↑↓]이동 [←→/Tab/1-6]탭전환 [/]검색 [r]새로고침 [?]도움말 [q]종료${_TUI_RST}\033[K\n"
+    _nm_p "${_TUI_DIM}[↑↓]이동 [←→/Tab/1-6]탭전환 [/]검색 [r]새로고침 [?]도움말 [q/ESC]종료${_TUI_RST}\033[K\n"
     _nm_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_NM_MSG:-}"
     _NM_DIRTY=0
     _NM_PREV_CUR="$_NM_CUR"
@@ -22187,7 +22206,8 @@ nms() {
     _NM_OWNER="-"; _NM_GW="-"; _NM_GW_DEV="-"; _NM_NIC_UP=0; _NM_NIC_TOT=0
     _NM_DIRTY=1
 
-    local _old_trap _k _k2 _k3 _idx _ans _m1 _m2 _m3 _host _dns _tkey _bfile
+    local _old_trap _k _k2 _k3 _idx _ans _m1 _m2 _m3 _host _dns _tkey _bfile _esc_t=1
+    [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && _esc_t=0.25
     _old_trap=$(trap -p INT)
     trap '_tui_bg_cleanup "$_NM_BG_PID" "$_NM_BG_TMP"; tput cnorm 2>/dev/null; stty sane 2>/dev/null; printf "\n"; return 0' INT
 
@@ -22210,23 +22230,26 @@ nms() {
 
         # Arrow / Page / Home / End escape sequences
         if [ "$_k" = $'\x1b' ]; then
-            IFS= read -rsn1 -t 1 _k2 </dev/tty
-            if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
-                IFS= read -rsn1 -t 1 _k3 </dev/tty
+            _k2="" _k3=""
+            IFS= read -rsn1 -t "$_esc_t" _k2 </dev/tty 2>/dev/null
+            if [ -z "$_k2" ] || [ "$_k2" = $'\x1b' ]; then
+                if [ -n "$_NM_SEARCH" ]; then
+                    _NM_SEARCH=""; _NM_CUR=0; _NM_TOP=0; _nm_build_view; _NM_DIRTY=1
+                    continue
+                fi
+                break
+            elif [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                IFS= read -rsn1 -t "$_esc_t" _k3 </dev/tty 2>/dev/null
                 case "$_k3" in
                     A) [ "$_NM_CUR" -gt 0 ] && _NM_CUR=$((_NM_CUR - 1)) ;;
                     B) [ "$_NM_CUR" -lt $((_NM_VCNT - 1)) ] && _NM_CUR=$((_NM_CUR + 1)) ;;
                     C) _NM_TAB=$((_NM_TAB % 6 + 1)); _NM_CUR=0; _NM_TOP=0; _NM_SEARCH=""; _nm_load_tab_async; [ "$_NM_REQ_QUIT" = "1" ] && break ;;
                     D) _NM_TAB=$(( (_NM_TAB + 4) % 6 + 1 )); _NM_CUR=0; _NM_TOP=0; _NM_SEARCH=""; _nm_load_tab_async; [ "$_NM_REQ_QUIT" = "1" ] && break ;;
-                    5) IFS= read -rsn1 -t 1 _ </dev/tty; _NM_CUR=$((_NM_CUR - _NM_PAGE)); [ "$_NM_CUR" -lt 0 ] && _NM_CUR=0; _NM_DIRTY=1 ;;
-                    6) IFS= read -rsn1 -t 1 _ </dev/tty; _NM_CUR=$((_NM_CUR + _NM_PAGE)); [ "$_NM_CUR" -ge "$_NM_VCNT" ] && _NM_CUR=$((_NM_VCNT > 0 ? _NM_VCNT - 1 : 0)); _NM_DIRTY=1 ;;
+                    5) IFS= read -rsn1 -t "$_esc_t" _ </dev/tty 2>/dev/null; _NM_CUR=$((_NM_CUR - _NM_PAGE)); [ "$_NM_CUR" -lt 0 ] && _NM_CUR=0; _NM_DIRTY=1 ;;
+                    6) IFS= read -rsn1 -t "$_esc_t" _ </dev/tty 2>/dev/null; _NM_CUR=$((_NM_CUR + _NM_PAGE)); [ "$_NM_CUR" -ge "$_NM_VCNT" ] && _NM_CUR=$((_NM_VCNT > 0 ? _NM_VCNT - 1 : 0)); _NM_DIRTY=1 ;;
                     H) _NM_CUR=0; _NM_DIRTY=1 ;;
                     F) _NM_CUR=$((_NM_VCNT > 0 ? _NM_VCNT - 1 : 0)); _NM_DIRTY=1 ;;
                 esac
-            else
-                if [ -n "$_NM_SEARCH" ]; then
-                    _NM_SEARCH=""; _NM_CUR=0; _NM_TOP=0; _nm_build_view; _NM_DIRTY=1
-                fi
             fi
             continue
         fi
@@ -22678,7 +22701,8 @@ _lm_load_tab() {
                 _st=$(_lm_svc_state "$_s")
                 [ "$_st" = "missing" ] && continue
                 _pid=$(pgrep -xo "$_s" 2>/dev/null || pgrep -f "/$_s" 2>/dev/null | head -n1)
-                _cnt=$(pgrep -c "$_s" 2>/dev/null || echo 0)
+                _cnt=$(pgrep -c "$_s" 2>/dev/null || true)
+                case "$_cnt" in ''|*[!0-9]*) _cnt=0 ;; esac
                 if [ "$_st" = "active" ]; then
                     _LM_STATE[$_LM_TOTAL]="up"
                     _LM_COL2[$_LM_TOTAL]="ACTIVE (proc:${_cnt})"
@@ -23127,7 +23151,7 @@ _lm_render_full() {
         5) _lm_p "${_TUI_KEY}[Enter]${_TUI_RST}선택한 구축 가이드/설치 메뉴 실행 (종료 후 lms 자동 복귀)  ${_TUI_KEY}[/]${_TUI_RST}키워드검색\033[K\n" ;;
         6) _lm_p "${_TUI_KEY}[Enter]${_TUI_RST}선택한 LAMP·메일·SSL·진단 도구 실행 (종료 후 lms 자동 복귀)  ${_TUI_KEY}[/]${_TUI_RST}키워드검색\033[K\n" ;;
     esac
-    _lm_p "${_TUI_DIM}[↑↓]이동 [←→/Tab/1-6]탭전환 [/]검색 [r]새로고침 [?]도움말 [q]종료${_TUI_RST}\033[K\n"
+    _lm_p "${_TUI_DIM}[↑↓]이동 [←→/Tab/1-6]탭전환 [/]검색 [r]새로고침 [?]도움말 [q/ESC]종료${_TUI_RST}\033[K\n"
     _lm_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_LM_MSG:-}"
     _LM_DIRTY=0
     _LM_PREV_CUR="$_LM_CUR"
@@ -23407,7 +23431,7 @@ _lm_run_tool() {
 _lm_show_help() {
     tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
     _lm_p '\033[1;36m◈ LAMP & Hosting Stack Studio [lms] 단축키 도움말\033[0m\n\n'
-    _lm_p '  \033[1;33m[공통]\033[0m  ↑↓/j/k 이동 | ←→/Tab/1~6 탭전환 | / 검색 | ESC 검색해제 | r 새로고침 | q 종료\n\n'
+    _lm_p '  \033[1;33m[공통]\033[0m  ↑↓/j/k 이동 | ←→/Tab/1~6 탭전환 | / 검색 | r 새로고침 | q/ESC 종료(검색중엔 해제)\n\n'
     _lm_p '  \033[1;33m[1:StackStatus]\033[0m  Apache/Nginx/PHP-FPM/MariaDB/Postfix/Dovecot/BIND/FTP 실시간 현황\n'
     _lm_p '    Enter: 액션메뉴  s: 시작/재시작  x: 중지  t: 설정문법검증  l: 최근로그  p: 스택 pstree\n\n'
     _lm_p '  \033[1;33m[2:Web&PHP]\033[0m      가상호스트 conf & PHP-FPM 풀 설정 파일 통합 관리\n'
@@ -23436,7 +23460,8 @@ lms() {
     _LM_BG_TMP=""
     _LM_DIRTY=1
 
-    local _old_trap _k _k2 _k3 _idx _tp _f1 _f2 _f3 _tkey
+    local _old_trap _k _k2 _k3 _idx _tp _f1 _f2 _f3 _tkey _esc_t=1
+    [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && _esc_t=0.25
     _old_trap=$(trap -p INT)
     trap '_tui_bg_cleanup "$_LM_BG_PID" "$_LM_BG_TMP"; tput cnorm 2>/dev/null; stty sane 2>/dev/null; printf "\n"; return 0' INT
 
@@ -23458,23 +23483,26 @@ lms() {
         IFS= read -rsn1 _k </dev/tty
 
         if [ "$_k" = $'\x1b' ]; then
-            IFS= read -rsn1 -t 1 _k2 </dev/tty
-            if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
-                IFS= read -rsn1 -t 1 _k3 </dev/tty
+            _k2="" _k3=""
+            IFS= read -rsn1 -t "$_esc_t" _k2 </dev/tty 2>/dev/null
+            if [ -z "$_k2" ] || [ "$_k2" = $'\x1b' ]; then
+                if [ -n "$_LM_SEARCH" ]; then
+                    _LM_SEARCH=""; _LM_CUR=0; _LM_TOP=0; _lm_build_view; _LM_DIRTY=1
+                    continue
+                fi
+                break
+            elif [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                IFS= read -rsn1 -t "$_esc_t" _k3 </dev/tty 2>/dev/null
                 case "$_k3" in
                     A) [ "$_LM_CUR" -gt 0 ] && _LM_CUR=$((_LM_CUR - 1)) ;;
                     B) [ "$_LM_CUR" -lt $((_LM_VCNT - 1)) ] && _LM_CUR=$((_LM_CUR + 1)) ;;
                     C) _LM_TAB=$((_LM_TAB % 6 + 1)); _LM_CUR=0; _LM_TOP=0; _LM_SEARCH=""; _lm_load_tab_async; [ "$_LM_REQ_QUIT" = "1" ] && break ;;
                     D) _LM_TAB=$(( (_LM_TAB + 4) % 6 + 1 )); _LM_CUR=0; _LM_TOP=0; _LM_SEARCH=""; _lm_load_tab_async; [ "$_LM_REQ_QUIT" = "1" ] && break ;;
-                    5) IFS= read -rsn1 -t 1 _ </dev/tty; _LM_CUR=$((_LM_CUR - _LM_PAGE)); [ "$_LM_CUR" -lt 0 ] && _LM_CUR=0; _LM_DIRTY=1 ;;
-                    6) IFS= read -rsn1 -t 1 _ </dev/tty; _LM_CUR=$((_LM_CUR + _LM_PAGE)); [ "$_LM_CUR" -ge "$_LM_VCNT" ] && _LM_CUR=$((_LM_VCNT > 0 ? _LM_VCNT - 1 : 0)); _LM_DIRTY=1 ;;
+                    5) IFS= read -rsn1 -t "$_esc_t" _ </dev/tty 2>/dev/null; _LM_CUR=$((_LM_CUR - _LM_PAGE)); [ "$_LM_CUR" -lt 0 ] && _LM_CUR=0; _LM_DIRTY=1 ;;
+                    6) IFS= read -rsn1 -t "$_esc_t" _ </dev/tty 2>/dev/null; _LM_CUR=$((_LM_CUR + _LM_PAGE)); [ "$_LM_CUR" -ge "$_LM_VCNT" ] && _LM_CUR=$((_LM_VCNT > 0 ? _LM_VCNT - 1 : 0)); _LM_DIRTY=1 ;;
                     H) _LM_CUR=0; _LM_DIRTY=1 ;;
                     F) _LM_CUR=$((_LM_VCNT > 0 ? _LM_VCNT - 1 : 0)); _LM_DIRTY=1 ;;
                 esac
-            else
-                if [ -n "$_LM_SEARCH" ]; then
-                    _LM_SEARCH=""; _LM_CUR=0; _LM_TOP=0; _lm_build_view; _LM_DIRTY=1
-                fi
             fi
             continue
         fi
@@ -24101,13 +24129,13 @@ _sc_render_full() {
 
     _sc_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
     if [ "$_SC_TAB" = "0" ]; then
-        _sc_p "${_TUI_KEY}[Enter]${_TUI_RST}공유접속(-x) ${_TUI_KEY}[a]${_TUI_RST}강제(-rd) ${_TUI_KEY}[n]${_TUI_RST}새세션 ${_TUI_KEY}[d/D]${_TUI_RST}덤프 ${_TUI_KEY}[c]${_TUI_RST}명령전송 ${_TUI_KEY}[k/Del]${_TUI_RST}종료 ${_TUI_KEY}[w]${_TUI_RST}wipe ${_TUI_KEY}[q]${_TUI_RST}종료\033[K\n"
+        _sc_p "${_TUI_KEY}[Enter]${_TUI_RST}공유접속(-x) ${_TUI_KEY}[a]${_TUI_RST}강제(-rd) ${_TUI_KEY}[n]${_TUI_RST}새세션 ${_TUI_KEY}[d/D]${_TUI_RST}덤프 ${_TUI_KEY}[c]${_TUI_RST}명령전송 ${_TUI_KEY}[k/Del]${_TUI_RST}종료 ${_TUI_KEY}[w]${_TUI_RST}wipe ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n"
         _sc_p "${_TUI_DIM}[p]미리보기토글 · [s/S]Detached순회(정/역순) · [K]Detached일괄종료 · [m]3창모니터 · [e].screenrc · [/]검색 · [?]도움말${_TUI_RST}\033[K\n"
     elif [ "$_SC_TAB" = "1" ]; then
-        _sc_p "${_TUI_KEY}[Enter]${_TUI_RST}접속(attach) ${_TUI_KEY}[n]${_TUI_RST}새세션 ${_TUI_KEY}[d]${_TUI_RST}화면캡처 ${_TUI_KEY}[c]${_TUI_RST}명령전송 ${_TUI_KEY}[k/Del]${_TUI_RST}세션종료 ${_TUI_KEY}[K]${_TUI_RST}서버종료 ${_TUI_KEY}[m]${_TUI_RST}4창모니터 ${_TUI_KEY}[q]${_TUI_RST}종료\033[K\n"
+        _sc_p "${_TUI_KEY}[Enter]${_TUI_RST}접속(attach) ${_TUI_KEY}[n]${_TUI_RST}새세션 ${_TUI_KEY}[d]${_TUI_RST}화면캡처 ${_TUI_KEY}[c]${_TUI_RST}명령전송 ${_TUI_KEY}[k/Del]${_TUI_RST}세션종료 ${_TUI_KEY}[K]${_TUI_RST}서버종료 ${_TUI_KEY}[m]${_TUI_RST}4창모니터 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n"
         _sc_p "${_TUI_DIM}[p]미리보기토글 · [1~3/Tab]탭전환 · [/]검색 · [r]새로고침 · [?]도움말${_TUI_RST}\033[K\n"
     else
-        _sc_p "${_TUI_KEY}[Enter]${_TUI_RST}도구 실행 ${_TUI_KEY}[1~3/Tab]${_TUI_RST}탭전환 ${_TUI_KEY}[/]${_TUI_RST}검색 ${_TUI_KEY}[r]${_TUI_RST}새로고침 ${_TUI_KEY}[?]${_TUI_RST}도움말 ${_TUI_KEY}[q]${_TUI_RST}종료\033[K\n"
+        _sc_p "${_TUI_KEY}[Enter]${_TUI_RST}도구 실행 ${_TUI_KEY}[1~3/Tab]${_TUI_RST}탭전환 ${_TUI_KEY}[/]${_TUI_RST}검색 ${_TUI_KEY}[r]${_TUI_RST}새로고침 ${_TUI_KEY}[?]${_TUI_RST}도움말 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n"
         _sc_p "${_TUI_DIM}기존 [x] screen / [xx] tmux 메뉴의 핵심 일괄 작업·프리셋을 원클릭으로 실행합니다${_TUI_RST}\033[K\n"
     fi
     _sc_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_SC_MSG:-}"
@@ -24424,7 +24452,8 @@ scms() {
     _sc_build_view
     _SC_MSG="✔ Screen & Session Studio 준비 완료 (Enter=접속 · n=새세션 · d=덤프 · c=명령전송 · p=미리보기 · ?=도움말)"
 
-    local _old_trap _k _k2 _k3 _k4 _idx _id _st _ans _cmd _nm
+    local _old_trap _k _k2 _k3 _k4 _idx _id _st _ans _cmd _nm _esc_t=1
+    [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && _esc_t=0.25
     _old_trap=$(trap -p INT)
     trap 'tput cnorm 2>/dev/null; stty sane 2>/dev/null; rm -f /tmp/.go_scms_*_$$ 2>/dev/null; printf "\n"; return 0' INT
 
@@ -24437,9 +24466,16 @@ scms() {
         IFS= read -rsn1 _k </dev/tty
 
         if [ "$_k" = $'\x1b' ]; then
-            IFS= read -rsn1 -t 1 _k2 </dev/tty
-            if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
-                IFS= read -rsn1 -t 1 _k3 </dev/tty
+            _k2="" _k3="" _k4=""
+            IFS= read -rsn1 -t "$_esc_t" _k2 </dev/tty 2>/dev/null
+            if [ -z "$_k2" ] || [ "$_k2" = $'\x1b' ]; then
+                if [ -n "$_SC_SEARCH" ]; then
+                    _SC_SEARCH=""; _SC_CUR=0; _SC_TOP=0; _sc_build_view; _SC_DIRTY=1
+                    continue
+                fi
+                break
+            elif [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                IFS= read -rsn1 -t "$_esc_t" _k3 </dev/tty 2>/dev/null
                 case "$_k3" in
                     A) [ "$_SC_CUR" -gt 0 ] && _SC_CUR=$((_SC_CUR - 1)) ;;
                     B) [ "$_SC_CUR" -lt $((_SC_VCNT - 1)) ] && _SC_CUR=$((_SC_CUR + 1)) ;;
@@ -24447,11 +24483,11 @@ scms() {
                     D) _SC_TAB=$(( (_SC_TAB + 2) % 3 )); _SC_CUR=0; _SC_TOP=0; _sc_build_view; _SC_DIRTY=1 ;;
                     H) _SC_CUR=0 ;;
                     F) _SC_CUR=$((_SC_VCNT > 0 ? _SC_VCNT - 1 : 0)) ;;
-                    5) IFS= read -rsn1 -t 1 _k4 </dev/tty
+                    5) IFS= read -rsn1 -t "$_esc_t" _k4 </dev/tty 2>/dev/null
                        _SC_CUR=$((_SC_CUR - _SC_PAGE)); [ "$_SC_CUR" -lt 0 ] && _SC_CUR=0 ;;
-                    6) IFS= read -rsn1 -t 1 _k4 </dev/tty
+                    6) IFS= read -rsn1 -t "$_esc_t" _k4 </dev/tty 2>/dev/null
                        _SC_CUR=$((_SC_CUR + _SC_PAGE)); [ "$_SC_CUR" -ge "$_SC_VCNT" ] && _SC_CUR=$((_SC_VCNT > 0 ? _SC_VCNT - 1 : 0)) ;;
-                    3) IFS= read -rsn1 -t 1 _k4 </dev/tty
+                    3) IFS= read -rsn1 -t "$_esc_t" _k4 </dev/tty 2>/dev/null
                        _k="k"
                        ;;
                 esac
@@ -24462,9 +24498,6 @@ scms() {
                     continue
                 fi
             else
-                if [ -n "$_SC_SEARCH" ]; then
-                    _SC_SEARCH=""; _SC_CUR=0; _SC_TOP=0; _sc_build_view; _SC_DIRTY=1
-                fi
                 continue
             fi
         fi
@@ -24701,7 +24734,7 @@ scms() {
                 _sc_p "  ${_TUI_KEY}[s / S]${_TUI_RST}        : Detached 세션 순회 재접속 (s=정순 / S=최신역순)\n"
                 _sc_p "  ${_TUI_KEY}[m]${_TUI_RST}            : 모니터링 멀티창 세션 실행 (Screen 3창 / Tmux 4창)\n"
                 _sc_p "  ${_TUI_KEY}[e]${_TUI_RST}            : ~/.screenrc 편집 (vi2)\n"
-                _sc_p "  ${_TUI_KEY}[/] [ESC] [r]${_TUI_RST}  : 검색 필터 / 검색 해제 / 목록 새로고침   ${_TUI_KEY}[q]${_TUI_RST} : 종료\n"
+                _sc_p "  ${_TUI_KEY}[/] [r]${_TUI_RST}        : 검색 필터 / 목록 새로고침      ${_TUI_KEY}[q/ESC]${_TUI_RST} : 종료 (검색중 ESC=해제)\n"
                 _sc_pause
                 _sc_enter_tui
                 ;;
@@ -25286,7 +25319,7 @@ _hm_render_full() {
 
     _hm_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
     _hm_p " ${_TUI_INFO}CMD:${_TUI_RST} \033[0;37m%s\033[0m\033[K\n" "$_cmd_str"
-    _hm_p " ${_TUI_KEY}[Enter]${_TUI_RST}편집 ${_TUI_KEY}[Space/←→]${_TUI_RST}토글 ${_TUI_KEY}[g]${_TUI_RST}랜덤비번 ${_TUI_KEY}[f]${_TUI_RST}구서버조회 ${_TUI_KEY}[p]${_TUI_RST}Dry-Run ${_TUI_KEY}[x]${_TUI_RST}실행 ${_TUI_KEY}[o]${_TUI_RST}구addon ${_TUI_KEY}[r]${_TUI_RST}초기화 ${_TUI_KEY}[q]${_TUI_RST}종료\033[K\n"
+    _hm_p " ${_TUI_KEY}[Enter]${_TUI_RST}편집 ${_TUI_KEY}[Space/←→]${_TUI_RST}토글 ${_TUI_KEY}[g]${_TUI_RST}랜덤비번 ${_TUI_KEY}[f]${_TUI_RST}구서버조회 ${_TUI_KEY}[p]${_TUI_RST}Dry-Run ${_TUI_KEY}[x]${_TUI_RST}실행 ${_TUI_KEY}[o]${_TUI_RST}구addon ${_TUI_KEY}[r]${_TUI_RST}초기화 ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n"
     _hm_p "${_TUI_MSG} %s${_TUI_RST}\033[K" "${_HM_MSG:-}"
     printf '\033[J'
     _HM_DIRTY=0
@@ -25617,7 +25650,8 @@ hms() {
         _HM_MSG="⚠ 이 서버에는 /script/addon.ai 및 /root/addon 이 설치되어 있지 않습니다."
     fi
 
-    local _old_trap _k _k2 _k3
+    local _old_trap _k _k2 _k3 _esc_t=1
+    [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && _esc_t=0.25
     _old_trap=$(trap -p INT)
     trap 'tput cnorm 2>/dev/null; stty sane 2>/dev/null; printf "\n"; return 0' INT
 
@@ -25630,9 +25664,12 @@ hms() {
         IFS= read -rsn1 _k </dev/tty 2>/dev/null || break
 
         if [ "$_k" = $'\x1b' ]; then
-            IFS= read -rsn1 -t 1 _k2 </dev/tty 2>/dev/null
-            if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
-                IFS= read -rsn1 -t 1 _k3 </dev/tty 2>/dev/null
+            _k2="" _k3=""
+            IFS= read -rsn1 -t "$_esc_t" _k2 </dev/tty 2>/dev/null
+            if [ -z "$_k2" ] || [ "$_k2" = $'\x1b' ]; then
+                break
+            elif [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                IFS= read -rsn1 -t "$_esc_t" _k3 </dev/tty 2>/dev/null
                 case "$_k3" in
                     A) [ "$_HM_CUR" -gt 0 ] && _HM_CUR=$((_HM_CUR - 1)) ;;
                     B) [ "$_HM_CUR" -lt $((_hm_field_count - 1)) ] && _HM_CUR=$((_HM_CUR + 1)) ;;
@@ -25844,16 +25881,20 @@ _tm_load_items() {
     _TM_DESC[7]="Apache/Nginx·PHP-FPM·DB·Postfix/Dovecot·BIND·SSL·FTP·구축가이드 통합"
 
     # 9. Screen & Tmux Session Studio (scms)
-    local _sc_st="off" _sc_b="미설치" _sc_tot=0 _sc_det=0 _tx_tot=0
+    local _sc_st="off" _sc_b="미설치" _sc_tot=0 _sc_det=0 _tx_tot=0 _sc_raw=""
     if command -v screen >/dev/null 2>&1; then
         _sc_st="ready"
-        _sc_tot=$(screen -ls 2>/dev/null | grep -cE '^[[:space:]]+[0-9]+\.' 2>/dev/null || echo 0)
-        _sc_det=$(screen -ls 2>/dev/null | grep -ci 'detached' 2>/dev/null || echo 0)
+        _sc_raw=$(screen -ls 2>/dev/null || true)
+        _sc_tot=$(printf '%s\n' "$_sc_raw" | grep -cE '^[[:space:]]+[0-9]+\.' 2>/dev/null || true)
+        _sc_det=$(printf '%s\n' "$_sc_raw" | grep -ci 'detached' 2>/dev/null || true)
+        case "$_sc_tot" in ''|*[!0-9]*) _sc_tot=0 ;; esac
+        case "$_sc_det" in ''|*[!0-9]*) _sc_det=0 ;; esac
         _sc_b="SCR:${_sc_tot}(D:${_sc_det})"
     fi
     if command -v tmux >/dev/null 2>&1; then
         _sc_st="ready"
-        _tx_tot=$(tmux list-sessions 2>/dev/null | wc -l | tr -d ' ')
+        _tx_tot=$(tmux list-sessions 2>/dev/null | wc -l | tr -d ' \r\n')
+        case "$_tx_tot" in ''|*[!0-9]*) _tx_tot=0 ;; esac
         [ "$_sc_b" = "미설치" ] && _sc_b="TMX:${_tx_tot}" || _sc_b="${_sc_b} TMX:${_tx_tot}"
     fi
     _TM_KEYS[8]="9"; _TM_FN[8]="scms"; _TM_NAMES[8]="Screen & Session Studio [scms]"; _TM_STATE[8]="$_sc_st"
@@ -25898,6 +25939,68 @@ _tm_build_view() {
     [ "$_TM_CUR" -lt 0 ] && _TM_CUR=0
 }
 
+# 한 줄 정규화 + 표시폭(한글 전각 2칸) 기준 절단/패딩 (Bash 2.x/3.x+ 호환, fork 0회)
+_tm_fit() {
+    local _s="$1" _maxw="${2:-16}" _pad="${3:-0}"
+    _s="${_s//$'\r'/}"
+    _s="${_s//$'\n'/ }"
+    [ "$_maxw" -lt 2 ] && _maxw=2
+
+    local _out="" _w=0 _trunc=0
+    if [ "${BASH_VERSINFO[0]:-0}" -gt 3 ] || { [ "${BASH_VERSINFO[0]:-0}" -eq 3 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 1 ]; }; then
+        local LC_ALL=C
+        local _len=${#_s} _i=0 _b1=0 _b2=0 _clen=1 _cw=1 _ch="" _lim=$((_maxw - 1))
+        local _pre="" _pw=0
+        while [ "$_i" -lt "$_len" ]; do
+            printf -v _b1 '%d' "'${_s:_i:1}"
+            if [ "$_b1" -lt 128 ]; then
+                _clen=1; _cw=1
+            elif [ "$_b1" -lt 224 ]; then
+                _clen=2; _cw=1
+            elif [ "$_b1" -lt 240 ]; then
+                _clen=3
+                if [ $((_i + 1)) -lt "$_len" ]; then printf -v _b2 '%d' "'${_s:_i+1:1}"; else _b2=0; fi
+                if [ "$_b1" -eq 226 ] && [ "$_b2" -ge 128 ] && [ "$_b2" -le 159 ]; then _cw=1; else _cw=2; fi
+            else
+                _clen=4; _cw=2
+            fi
+            [ $((_i + _clen)) -gt "$_len" ] && _clen=$((_len - _i))
+            _ch="${_s:_i:$_clen}"
+            if [ $((_w + _cw)) -gt "$_maxw" ]; then
+                _trunc=1
+                break
+            fi
+            if [ $((_w + _cw)) -le "$_lim" ]; then
+                _pre="${_pre}${_ch}"
+                _pw=$((_pw + _cw))
+            fi
+            _out="${_out}${_ch}"
+            _w=$((_w + _cw))
+            _i=$((_i + _clen))
+        done
+        if [ "$_trunc" = "1" ]; then
+            _out="${_pre}~"
+            _w=$((_pw + 1))
+        fi
+    else
+        if [ "${#_s}" -gt "$_maxw" ]; then
+            _out="${_s:0:$((_maxw - 1))}~"
+            _w="$_maxw"
+        else
+            _out="$_s"
+            _w="${#_s}"
+        fi
+    fi
+
+    if [ "$_pad" = "1" ]; then
+        while [ "$_w" -lt "$_maxw" ]; do
+            _out="${_out} "
+            _w=$((_w + 1))
+        done
+    fi
+    _TM_FIT="$_out"
+}
+
 _tm_render_row() {
     local _vidx="$1" _is_cur="$2"
     local _idx="${_TM_VIEW[$_vidx]}"
@@ -25915,21 +26018,21 @@ _tm_render_row() {
         [ "$_st" = "ready" ] && _ico="🟢" || { _ico="⚫"; _bcol="$_TUI_DIM"; }
     fi
 
-    [ "${#_nm}" -gt 34 ] && _nm="${_nm:0:33}~"
-    [ "${#_bd}" -gt 20 ] && _bd="${_bd:0:19}~"
+    _tm_fit "$_nm" 34 1; _nm="$_TM_FIT"
+    _tm_fit "$_bd" 20 1; _bd="$_TM_FIT"
     local _dmax=$((_TM_COLS - 68))
-    [ "$_dmax" -lt 16 ] && _dmax=16
-    [ "${#_ds}" -gt "$_dmax" ] && _ds="${_ds:0:$((_dmax - 1))}~"
+    [ "$_dmax" -lt 10 ] && _dmax=10
+    _tm_fit "$_ds" "$_dmax" 0; _ds="$_TM_FIT"
 
     if [ "$_is_cur" = "1" ]; then
         _mark="▶"
         [ "$_st" = "ready" ] && _bg="$_TUI_SEL_OK" || _bg="$_TUI_SEL_BG"
-        _tm_p "${_bg} %s [%s] %s${_gap}%-34s  %-20s  %s\033[K${_TUI_RST}" "$_mark" "$_key" "$_ico" "$_nm" "$_bd" "$_ds"
+        _tm_p "${_bg} %s [%s] %s${_gap}%s  %s  %s\033[K${_TUI_RST}" "$_mark" "$_key" "$_ico" "$_nm" "$_bd" "$_ds"
     else
         if [ "$_st" = "ready" ]; then
-            _tm_p "   ${_TUI_KEY}[%s]${_TUI_RST} %s${_gap}\033[1;37m%-34s${_TUI_RST}  ${_bcol}%-20s${_TUI_RST}  ${_TUI_DIM}%s${_TUI_RST}\033[K" "$_key" "$_ico" "$_nm" "$_bd" "$_ds"
+            _tm_p "   ${_TUI_KEY}[%s]${_TUI_RST} %s${_gap}\033[1;37m%s${_TUI_RST}  ${_bcol}%s${_TUI_RST}  ${_TUI_DIM}%s${_TUI_RST}\033[K" "$_key" "$_ico" "$_nm" "$_bd" "$_ds"
         else
-            _tm_p "   ${_TUI_DIM}[%s] %s${_gap}%-34s  %-20s  %s${_TUI_RST}\033[K" "$_key" "$_ico" "$_nm" "$_bd" "$_ds"
+            _tm_p "   ${_TUI_DIM}[%s] %s${_gap}%s  %s  %s${_TUI_RST}\033[K" "$_key" "$_ico" "$_nm" "$_bd" "$_ds"
         fi
     fi
 }
@@ -25947,7 +26050,11 @@ _tm_render_full() {
     printf '\033[H'
     _tm_p "${_TUI_HDR_ACC} ◈ Unified TUI Control Center [tms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}OS:%s  Load:%s  MEM:%s\033[K${_TUI_RST}\n" \
         "$_TM_HOST" "${_TM_OS:0:28}" "$_TM_LOAD" "$_TM_MEM"
-    _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: 10] ${_TUI_RST}  ${_TUI_INFO}원클릭 번호 [1~9,0] 또는 ↑↓ + Enter 로 진입 (종료 시 허브 자동 복귀)${_TUI_RST}\033[K\n"
+    if [ "$_TM_COLS" -lt 90 ]; then
+        _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: 10] ${_TUI_RST}  ${_TUI_INFO}[1~9,0] 또는 ↑↓+Enter 진입 (종료 시 복귀)${_TUI_RST}\033[K\n"
+    else
+        _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: 10] ${_TUI_RST}  ${_TUI_INFO}원클릭 번호 [1~9,0] 또는 ↑↓ + Enter 로 진입 (종료 시 허브 자동 복귀)${_TUI_RST}\033[K\n"
+    fi
     if [ -n "$_TM_SEARCH" ]; then
         _tm_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}──────────────────────────────────────────────${_TUI_RST}\033[K\n" "$_TM_SEARCH" "$_TM_VCNT"
     else
@@ -25971,7 +26078,7 @@ _tm_render_full() {
     done
 
     _tm_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
-    _tm_p "${_TUI_KEY}[Enter]${_TUI_RST}실행  ${_TUI_KEY}[1-9,0]${_TUI_RST}스튜디오 즉시점프  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[r]${_TUI_RST}상태새로고침  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q]${_TUI_RST}종료\033[K\n"
+    _tm_p "${_TUI_KEY}[Enter]${_TUI_RST}실행  ${_TUI_KEY}[1-9,0]${_TUI_RST}스튜디오 즉시점프  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[r]${_TUI_RST}상태새로고침  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n"
     _tm_p "${_TUI_DIM}Direct CLI: nms·dms·pms·ums·backup_tui·dkms·pxms·lms·scms·hms(호스팅셋팅)${_TUI_RST}\033[K\n"
     _tm_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_TM_MSG:-}"
     _TM_DIRTY=0
@@ -26019,9 +26126,10 @@ tms() {
     _TM_DIRTY=1
     _tm_load_items
     _tm_build_view
-    _TM_MSG="✔ Unified TUI Hub 준비 완료 ([1~9,0] 즉시실행, ↑↓+Enter, / 검색, q 종료)"
+    _TM_MSG="✔ Unified TUI Hub 준비 완료 ([1~9,0] 즉시실행, ↑↓+Enter, / 검색, q/ESC 종료)"
 
-    local _old_trap _k _k2 _k3 _idx
+    local _old_trap _k _k2 _k3 _idx _esc_t=1
+    [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && _esc_t=0.25
     _old_trap=$(trap -p INT)
     trap 'tput cnorm 2>/dev/null; stty sane 2>/dev/null; printf "\n"; return 0' INT
 
@@ -26034,19 +26142,22 @@ tms() {
         IFS= read -rsn1 _k </dev/tty
 
         if [ "$_k" = $'\x1b' ]; then
-            IFS= read -rsn1 -t 1 _k2 </dev/tty
-            if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
-                IFS= read -rsn1 -t 1 _k3 </dev/tty
+            _k2="" _k3=""
+            IFS= read -rsn1 -t "$_esc_t" _k2 </dev/tty 2>/dev/null
+            if [ -z "$_k2" ] || [ "$_k2" = $'\x1b' ]; then
+                if [ -n "$_TM_SEARCH" ]; then
+                    _TM_SEARCH=""; _TM_CUR=0; _tm_build_view; _TM_DIRTY=1
+                    continue
+                fi
+                break
+            elif [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                IFS= read -rsn1 -t "$_esc_t" _k3 </dev/tty 2>/dev/null
                 case "$_k3" in
                     A) [ "$_TM_CUR" -gt 0 ] && _TM_CUR=$((_TM_CUR - 1)) ;;
                     B) [ "$_TM_CUR" -lt $((_TM_VCNT - 1)) ] && _TM_CUR=$((_TM_CUR + 1)) ;;
                     H) _TM_CUR=0 ;;
                     F) _TM_CUR=$((_TM_VCNT > 0 ? _TM_VCNT - 1 : 0)) ;;
                 esac
-            else
-                if [ -n "$_TM_SEARCH" ]; then
-                    _TM_SEARCH=""; _TM_CUR=0; _tm_build_view; _TM_DIRTY=1
-                fi
             fi
             continue
         fi
@@ -26083,8 +26194,8 @@ tms() {
                 _tm_p "${_TUI_HDR_ACC} ◈ Unified TUI Control Center [tms] 도움말 \033[K${_TUI_RST}\n\n"
                 _tm_p "  ${_TUI_KEY}[1~9,0]${_TUI_RST}   : 해당 Unified TUI 스튜디오 즉시 실행 (종료 시 tms 로 복귀)\n"
                 _tm_p "  ${_TUI_KEY}[↑↓/j/k]${_TUI_RST}  : 스튜디오 선택 이동     ${_TUI_KEY}[Enter]${_TUI_RST} : 선택 스튜디오 실행\n"
-                _tm_p "  ${_TUI_KEY}[/]${_TUI_RST}       : 키워드 필터            ${_TUI_KEY}[ESC]${_TUI_RST}   : 검색 초기화\n"
-                _tm_p "  ${_TUI_KEY}[r]${_TUI_RST}       : 실시간 상태 새로고침   ${_TUI_KEY}[q]${_TUI_RST}     : 종료\n\n"
+                _tm_p "  ${_TUI_KEY}[/]${_TUI_RST}       : 키워드 필터            ${_TUI_KEY}[r]${_TUI_RST}     : 실시간 상태 새로고침\n"
+                _tm_p "  ${_TUI_KEY}[q/ESC]${_TUI_RST}   : 종료 (검색 중 ESC 는 검색 초기화)\n\n"
                 _tm_p "${_TUI_WARN}[아무 키나 누르면 tms 로 돌아갑니다...]${_TUI_RST}"
                 IFS= read -rsn1 _ </dev/tty
                 _TM_DIRTY=1; tput civis 2>/dev/null
