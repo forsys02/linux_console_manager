@@ -20095,8 +20095,8 @@ _btui_fit_cell() {
             _clen=4; _cw=2
         fi
         if [ $((_i + _clen)) -gt "$_len" ]; then _clen=$((_len - _i)); fi
-        _chars+=("${_str:_i:$_clen}")
-        _widths+=("$_cw")
+        _chars[${#_chars[@]}]="${_str:_i:$_clen}"
+        _widths[${#_widths[@]}]="$_cw"
         _i=$((_i + _clen))
     done
 
@@ -21007,6 +21007,1428 @@ backup_tui() {
     stty sane 2>/dev/null
     [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
     if [ -n "$_old_winch" ]; then eval "$_old_winch"; else trap - WINCH 2>/dev/null; fi
+    printf '\n'
+}
+
+# ==============================================================================
+# 통합 네트워크 관리 스튜디오 TUI: nms (Network Management Studio)
+# - 6개 탭: [1]NICs&IP [2]Routes&DNS [3]Configs [4]FW&DDoS [5]VPN&SSH [6]AllMenus(20)
+# - 하단 [n] 메뉴 전체(pve_ip/idc_ip/nic/nmon/nset/nfw/ts/dd + 즉시 진단 명령)를
+#   단일 Unified TUI 에서 조회·제어·갱신·바로가기 실행까지 통합 지원
+# - Bash 3.x+ 및 EUC-KR/UTF-8 완벽 호환 (연관배열 미사용, 무깜빡임 델타 렌더링)
+# ==============================================================================
+
+_nm_p() {
+    local _fmt="$1"
+    shift
+    if [ "$_NM_ENC" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
+        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+    else
+        printf "$_fmt" "$@"
+    fi
+}
+
+_nm_pause() {
+    tput cnorm 2>/dev/null
+    stty echo 2>/dev/null
+    _nm_p '\n\033[1;33m[아무 키나 누르면 nms 로 돌아갑니다...]\033[0m'
+    IFS= read -rsn1 _ </dev/tty
+}
+
+_nm_detect_env() {
+    _NM_ENC="utf8"
+    _NM_HOST=$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo "host")
+    _NM_RUN_BG='\033[42;1;37m'
+    _NM_PUB_IP="${publicip:-}"
+
+    local _loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
+    case "$_loc" in
+        *[Ee][Uu][Cc]*[Kk][Rr]*|*[Kk][Oo]_[Kk][Rr]|ko)
+            command -v iconv >/dev/null 2>&1 && _NM_ENC="euckr" ;;
+    esac
+
+    case "${COLORTERM:-}" in
+        truecolor|24bit) _NM_RUN_BG='\033[48;5;22;1;97m' ;;
+        *)
+            case "${TERM:-}" in
+                *256color*|*truecolor*|*direct*|alacritty|kitty|xterm-kitty|wezterm|foot*)
+                    _NM_RUN_BG='\033[48;5;22;1;97m' ;;
+            esac
+            ;;
+    esac
+    return 0
+}
+
+_nm_detect_owner() {
+    if command -v systemctl >/dev/null 2>&1; then
+        if systemctl is-active NetworkManager >/dev/null 2>&1; then
+            echo "NM"; return 0
+        elif systemctl is-active systemd-networkd >/dev/null 2>&1; then
+            [ -d /etc/netplan ] && ls /etc/netplan/*.yaml >/dev/null 2>&1 && { echo "Netplan"; return 0; }
+            echo "networkd"; return 0
+        elif systemctl is-active networking >/dev/null 2>&1 || systemctl is-active ifupdown2 >/dev/null 2>&1; then
+            echo "ifupdown"; return 0
+        elif systemctl is-active network >/dev/null 2>&1; then
+            echo "initscripts"; return 0
+        fi
+    fi
+    if [ -x /etc/init.d/network ]; then
+        echo "sysv-net"
+    elif [ -f /etc/network/interfaces ]; then
+        echo "ifupdown"
+    else
+        echo "kernel"
+    fi
+}
+
+_nm_load_summary() {
+    _NM_OWNER=$(_nm_detect_owner)
+    _NM_GW="-"
+    _NM_GW_DEV="-"
+    if command -v ip >/dev/null 2>&1; then
+        local _def
+        _def=$(ip -4 route show default 2>/dev/null | head -n1)
+        if [ -n "$_def" ]; then
+            _NM_GW=$(printf '%s\n' "$_def" | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+            _NM_GW_DEV=$(printf '%s\n' "$_def" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+        fi
+    elif command -v route >/dev/null 2>&1; then
+        _NM_GW=$(route -n 2>/dev/null | awk '$1=="0.0.0.0"{print $2; exit}')
+        _NM_GW_DEV=$(route -n 2>/dev/null | awk '$1=="0.0.0.0"{print $8; exit}')
+    fi
+    [ -z "$_NM_GW" ] && _NM_GW="-"
+    [ -z "$_NM_GW_DEV" ] && _NM_GW_DEV="-"
+
+    _NM_NIC_UP=0
+    _NM_NIC_TOT=0
+    local _p _n _fl
+    for _p in /sys/class/net/*; do
+        [ -e "$_p" ] || continue
+        _n="${_p##*/}"
+        [ "$_n" = "lo" ] && continue
+        _NM_NIC_TOT=$((_NM_NIC_TOT + 1))
+        _fl=$(cat "$_p/flags" 2>/dev/null || echo 0)
+        [ $(( _fl & 1 )) -ne 0 ] && _NM_NIC_UP=$((_NM_NIC_UP + 1))
+    done
+
+    if [ -z "$_NM_PUB_IP" ]; then
+        _NM_PUB_IP=$(printf '%s' "${publicip:-}" | tr -d ' \r\n')
+    fi
+    [ -z "$_NM_PUB_IP" ] && _NM_PUB_IP="-"
+}
+
+_nm_safe_restart() {
+    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+    _nm_p '\033[1;36m◈ 네트워크 안전 재시작 / 설정 반영\033[0m\n'
+    _nm_p '현재 실효 네트워크 지배자: \033[1;33m%s\033[0m  (기본 GW: %s via %s)\n\n' "$_NM_OWNER" "$_NM_GW" "$_NM_GW_DEV"
+    if declare -f rnet_safe_fn >/dev/null 2>&1; then
+        rnet_safe_fn
+        _NM_MSG="✔ 안전 네트워크 재시작(rnet_safe_fn) 완료"
+        _nm_pause
+        return 0
+    fi
+    _nm_p '  1) ifreload -a (Proxmox / Debian ifupdown2 권장)\n'
+    _nm_p '  2) systemctl restart NetworkManager (RHEL / Alma / Rocky / CentOS 8+)\n'
+    _nm_p '  3) netplan try (Ubuntu Netplan 자동 롤백 시험 적용)\n'
+    _nm_p '  4) systemctl restart networking (Debian / Ubuntu ifupdown)\n'
+    _nm_p '  5) /etc/init.d/network restart (구형 CentOS 5/6 / RHEL)\n'
+    _nm_p '  6) [nset] 서브메뉴로 이동\n'
+    _nm_p '  0) 취소\n\n'
+    local _sel=""
+    read -p "실행할 번호 선택 [0]: " _sel </dev/tty
+    case "$_sel" in
+        1) ifreload -a && _NM_MSG="✔ ifreload -a 적용 완료" || _NM_MSG="✖ ifreload 실패" ;;
+        2) systemctl restart NetworkManager && _NM_MSG="✔ NetworkManager 재시작 완료" || _NM_MSG="✖ NetworkManager 재시작 실패" ;;
+        3) netplan try && _NM_MSG="✔ netplan try 완료" || _NM_MSG="✖ netplan try 실패" ;;
+        4) systemctl restart networking && _NM_MSG="✔ networking 재시작 완료" || _NM_MSG="✖ networking 재시작 실패" ;;
+        5) /etc/init.d/network restart && _NM_MSG="✔ /etc/init.d/network 재시작 완료" || _NM_MSG="✖ network 재시작 실패" ;;
+        6) declare -f process_commands >/dev/null 2>&1 && process_commands nset; _NM_MSG="✔ [nset] 메뉴 종료 후 복귀"; return 0 ;;
+        *) _NM_MSG="네트워크 재시작 취소됨"; return 0 ;;
+    esac
+    _nm_pause
+}
+
+_nm_run_owner_diag() {
+    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+    if declare -f net_owner_fn >/dev/null 2>&1; then
+        net_owner_fn
+    else
+        _nm_p '\033[1;36m◈ 실효 네트워크 지배자 진단 (경량 내장 모드)\033[0m\n\n'
+        _nm_p '  실효 지배자 : \033[1;33m%s\033[0m\n' "$(_nm_detect_owner)"
+        _nm_p '  기본 GW     : %s (dev: %s)\n\n' "$_NM_GW" "$_NM_GW_DEV"
+        if command -v systemctl >/dev/null 2>&1; then
+            _nm_p '\033[1;36m[네트워크 서비스 활성 상태]\033[0m\n'
+            local _svc
+            for _svc in NetworkManager systemd-networkd networking ifupdown2 network systemd-resolved; do
+                printf '  %-20s : %s\n' "$_svc" "$(systemctl is-active "$_svc" 2>/dev/null || echo inactive)"
+            done
+        fi
+        _nm_p '\n\033[1;36m[존재하는 주요 설정 파일]\033[0m\n'
+        ls -la /etc/network/interfaces /etc/netplan/*.yaml /etc/sysconfig/network-scripts/ifcfg-* /etc/resolv.conf /etc/hosts 2>/dev/null
+    fi
+    _nm_pause
+}
+
+_nm_load_tab() {
+    _NM_IDS=()
+    _NM_NAMES=()
+    _NM_STATE=()
+    _NM_COL2=()
+    _NM_COL3=()
+    _NM_META=()
+    _NM_TOTAL=0
+
+    local _p _dev _fl _adm _car _rp _bus _ip4 _mac _spd _rx _tx _st _line _f1 _f2 _f3 _f4 _cnt _sz _mt _prev _port _proc
+
+    case "$_NM_TAB" in
+        1) # NICs & IP
+            for _p in /sys/class/net/*; do
+                [ -e "$_p" ] || continue
+                _dev="${_p##*/}"
+                _fl=$(cat "$_p/flags" 2>/dev/null || echo 0)
+                _adm="DOWN"
+                [ $(( _fl & 1 )) -ne 0 ] && _adm="UP"
+                _car=$(cat "$_p/carrier" 2>/dev/null || echo 0)
+
+                if [ "$_dev" = "lo" ]; then
+                    _bus="LO"
+                elif [ -d "$_p/bridge" ]; then
+                    _bus="BR"
+                elif [ -e "$_p/device" ]; then
+                    _rp=$(readlink -f "$_p/device" 2>/dev/null)
+                    case "$_rp" in
+                        */usb[0-9]*/*) _bus="USB" ;;
+                        */virtio*)     _bus="VIRT" ;;
+                        *)             _bus="PCI" ;;
+                    esac
+                else
+                    case "$_dev" in
+                        tailscale*|wg*|tun*|tap*) _bus="VPN" ;;
+                        docker*|br-*|veth*|virbr*) _bus="CONT" ;;
+                        *) _bus="VIRT" ;;
+                    esac
+                fi
+
+                _ip4=""
+                if command -v ip >/dev/null 2>&1; then
+                    _ip4=$(ip -4 -o addr show dev "$_dev" 2>/dev/null | awk '{print $4}' | tr '\n' ' ' | sed 's/ $//')
+                elif command -v ifconfig >/dev/null 2>&1; then
+                    _ip4=$(ifconfig "$_dev" 2>/dev/null | awk '/inet /{sub(/addr:/,"",$2); print $2; exit}')
+                fi
+                [ -z "$_ip4" ] && _ip4="(no-ip)"
+
+                _mac=$(cat "$_p/address" 2>/dev/null || echo "-")
+                _spd=$(cat "$_p/speed" 2>/dev/null || echo "")
+                case "$_spd" in
+                    [0-9]*) [ "$_spd" -gt 0 ] 2>/dev/null && _spd="${_spd}M" || _spd="-" ;;
+                    *) _spd="-" ;;
+                esac
+
+                _rx=$(cat "$_p/statistics/rx_bytes" 2>/dev/null || echo 0)
+                _tx=$(cat "$_p/statistics/tx_bytes" 2>/dev/null || echo 0)
+                _rx=$(awk -v b="$_rx" 'BEGIN{if(b>=1073741824) printf "%.1fG", b/1073741824; else if(b>=1048576) printf "%.1fM", b/1048576; else if(b>=1024) printf "%.0fK", b/1024; else printf "%dB", b}')
+                _tx=$(awk -v b="$_tx" 'BEGIN{if(b>=1073741824) printf "%.1fG", b/1073741824; else if(b>=1048576) printf "%.1fM", b/1048576; else if(b>=1024) printf "%.0fK", b/1024; else printf "%dB", b}')
+
+                if [ "$_adm" = "UP" ] && { [ "$_car" = "1" ] || [ "$_dev" = "lo" ] || [ "$_bus" = "VPN" ]; }; then
+                    _st="up"
+                elif [ "$_adm" = "UP" ]; then
+                    _st="warn"
+                else
+                    _st="down"
+                fi
+
+                _NM_IDS[$_NM_TOTAL]="$_dev"
+                _NM_NAMES[$_NM_TOTAL]="${_dev} [${_bus}]"
+                _NM_STATE[$_NM_TOTAL]="$_st"
+                _NM_COL2[$_NM_TOTAL]="${_adm}/L${_car} ${_spd}"
+                _NM_COL3[$_NM_TOTAL]="${_ip4}  (RX:${_rx} TX:${_tx})"
+                _NM_META[$_NM_TOTAL]="${_dev}|${_bus}|${_adm}|${_ip4}|${_mac}"
+                _NM_TOTAL=$((_NM_TOTAL + 1))
+            done
+            ;;
+
+        2) # Routes & DNS & ARP
+            # Owner summary row
+            _NM_IDS[$_NM_TOTAL]="owner"
+            _NM_NAMES[$_NM_TOTAL]="[OWNER] 실효 네트워크 지배자"
+            _NM_STATE[$_NM_TOTAL]="info"
+            _NM_COL2[$_NM_TOTAL]="${_NM_OWNER}"
+            _NM_COL3[$_NM_TOTAL]="GW:${_NM_GW} (${_NM_GW_DEV}) | Pub:${_NM_PUB_IP}"
+            _NM_META[$_NM_TOTAL]="owner|${_NM_OWNER}|${_NM_GW}"
+            _NM_TOTAL=$((_NM_TOTAL + 1))
+
+            # SSH client row
+            local _sship
+            _sship=$(who am i 2>/dev/null | awk -F'[():]' '{print $3}' | head -n1)
+            [ -z "$_sship" ] && _sship=$(printf '%s' "${SSH_CLIENT:-}" | awk '{print $1}')
+            [ -n "$_sship" ] && {
+                _NM_IDS[$_NM_TOTAL]="ssh_client"
+                _NM_NAMES[$_NM_TOTAL]="[SSH] 현재 접속 클라이언트"
+                _NM_STATE[$_NM_TOTAL]="up"
+                _NM_COL2[$_NM_TOTAL]="$_sship"
+                _NM_COL3[$_NM_TOTAL]="현재 터미널 SSH 원본 IP"
+                _NM_META[$_NM_TOTAL]="ssh|$_sship|"
+                _NM_TOTAL=$((_NM_TOTAL + 1))
+            }
+
+            # DNS nameservers
+            if [ -f /etc/resolv.conf ]; then
+                while read -r _f1 _f2 _; do
+                    [ "$_f1" = "nameserver" ] || continue
+                    [ -z "$_f2" ] && continue
+                    _NM_IDS[$_NM_TOTAL]="dns_${_f2}"
+                    _NM_NAMES[$_NM_TOTAL]="[DNS] ${_f2}"
+                    _NM_STATE[$_NM_TOTAL]="info"
+                    _NM_COL2[$_NM_TOTAL]="nameserver"
+                    _NM_COL3[$_NM_TOTAL]="/etc/resolv.conf"
+                    _NM_META[$_NM_TOTAL]="dns|${_f2}|/etc/resolv.conf"
+                    _NM_TOTAL=$((_NM_TOTAL + 1))
+                done < /etc/resolv.conf
+            fi
+
+            # Routes
+            if command -v ip >/dev/null 2>&1; then
+                while IFS= read -r _line; do
+                    [ -z "$_line" ] && continue
+                    _f1=$(printf '%s\n' "$_line" | awk '{print $1}')
+                    _f2=$(printf '%s\n' "$_line" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+                    _NM_IDS[$_NM_TOTAL]="rt_${_NM_TOTAL}"
+                    _NM_NAMES[$_NM_TOTAL]="[ROUTE] ${_f1}"
+                    [ "$_f1" = "default" ] && _NM_STATE[$_NM_TOTAL]="up" || _NM_STATE[$_NM_TOTAL]="route"
+                    _NM_COL2[$_NM_TOTAL]="${_f2:--}"
+                    _NM_COL3[$_NM_TOTAL]="$_line"
+                    _NM_META[$_NM_TOTAL]="route|${_f1}|${_line}"
+                    _NM_TOTAL=$((_NM_TOTAL + 1))
+                done < <(ip -4 route show 2>/dev/null | head -n 30)
+
+                # ARP neighbors (top 20)
+                while read -r _f1 _f2 _f3 _f4 _f5 _f6; do
+                    [ -z "$_f1" ] && continue
+                    _NM_IDS[$_NM_TOTAL]="arp_${_f1}"
+                    _NM_NAMES[$_NM_TOTAL]="[ARP] ${_f1}"
+                    case "$_f6" in
+                        REACHABLE|PERMANENT) _NM_STATE[$_NM_TOTAL]="up" ;;
+                        FAILED)              _NM_STATE[$_NM_TOTAL]="down" ;;
+                        *)                   _NM_STATE[$_NM_TOTAL]="warn" ;;
+                    esac
+                    _NM_COL2[$_NM_TOTAL]="${_f3} (${_f6:-STALE})"
+                    _NM_COL3[$_NM_TOTAL]="MAC: ${_f5:--}"
+                    _NM_META[$_NM_TOTAL]="arp|${_f1}|${_f3} ${_f5}"
+                    _NM_TOTAL=$((_NM_TOTAL + 1))
+                done < <(ip -4 neigh show 2>/dev/null | head -n 20)
+            fi
+            ;;
+
+        3) # Configs
+            local _cf _cat
+            for _cf in \
+                /etc/network/interfaces \
+                /etc/network/interfaces.new \
+                /etc/network/interfaces.org \
+                /etc/netplan/*.yaml \
+                /etc/sysconfig/network \
+                /etc/sysconfig/network-scripts/ifcfg-* \
+                /etc/NetworkManager/NetworkManager.conf \
+                /etc/NetworkManager/system-connections/* \
+                /etc/resolv.conf \
+                /run/systemd/resolve/stub-resolv.conf \
+                /etc/hosts \
+                /etc/hostname \
+                /etc/sysctl.conf \
+                /etc/dhcp/dhclient.conf \
+                /etc/dhcpcd.conf \
+                /etc/udev/rules.d/70-persistent-net.rules
+            do
+                [ -f "$_cf" ] || continue
+                case "$_cf" in
+                    *interfaces*|*ifcfg-*|*netplan*|*system-connections*) _cat="IP/NIC" ;;
+                    *resolv*|*hosts*|*hostname*) _cat="DNS/HOST" ;;
+                    *dhcp*) _cat="DHCP" ;;
+                    *sysctl*) _cat="KERNEL" ;;
+                    *) _cat="NET" ;;
+                esac
+                _sz=$(wc -c < "$_cf" 2>/dev/null | tr -d ' ')
+                _mt=$(date -r "$_cf" "+%Y-%m-%d %H:%M" 2>/dev/null || echo "-")
+                _prev=$(grep -vE '^\s*(#|$)' "$_cf" 2>/dev/null | head -n1 | tr '\t' ' ')
+                _NM_IDS[$_NM_TOTAL]="$_cf"
+                _NM_NAMES[$_NM_TOTAL]="$_cf"
+                _NM_STATE[$_NM_TOTAL]="cfg"
+                _NM_COL2[$_NM_TOTAL]="${_cat} (${_sz}B)"
+                _NM_COL3[$_NM_TOTAL]="${_mt}  ${_prev}"
+                _NM_META[$_NM_TOTAL]="${_cf}|${_cat}"
+                _NM_TOTAL=$((_NM_TOTAL + 1))
+            done
+            ;;
+
+        4) # Firewall & DDoS & Listening Ports
+            # Firewall summary
+            local _fwst="iptables"
+            if command -v ufw >/dev/null 2>&1; then
+                _fwst="UFW:$(ufw status 2>/dev/null | head -n1 | awk '{print $2}')"
+            elif command -v firewall-cmd >/dev/null 2>&1; then
+                _fwst="firewalld:$(firewall-cmd --state 2>/dev/null || echo stopped)"
+            fi
+            local _ipt_cnt="0"
+            command -v iptables >/dev/null 2>&1 && _ipt_cnt=$(iptables -S 2>/dev/null | wc -l | tr -d ' ')
+            _NM_IDS[$_NM_TOTAL]="fw_summary"
+            _NM_NAMES[$_NM_TOTAL]="[FW] 방화벽 요약"
+            _NM_STATE[$_NM_TOTAL]="info"
+            _NM_COL2[$_NM_TOTAL]="$_fwst"
+            _NM_COL3[$_NM_TOTAL]="iptables rules: ${_ipt_cnt} (L:규칙보기, b:백업)"
+            _NM_META[$_NM_TOTAL]="fw|${_fwst}|"
+            _NM_TOTAL=$((_NM_TOTAL + 1))
+
+            # Connection count TOP by Remote IP (DDoS check)
+            if command -v ss >/dev/null 2>&1; then
+                while read -r _cnt _f1; do
+                    [ -z "$_f1" ] && continue
+                    _NM_IDS[$_NM_TOTAL]="ip_${_f1}"
+                    _NM_NAMES[$_NM_TOTAL]="[CONN] ${_f1}"
+                    if [ "$_cnt" -ge 50 ] 2>/dev/null; then
+                        _NM_STATE[$_NM_TOTAL]="down"
+                    elif [ "$_cnt" -ge 15 ] 2>/dev/null; then
+                        _NM_STATE[$_NM_TOTAL]="warn"
+                    else
+                        _NM_STATE[$_NM_TOTAL]="up"
+                    fi
+                    _NM_COL2[$_NM_TOTAL]="Conns: ${_cnt}"
+                    _NM_COL3[$_NM_TOTAL]="[B] 즉시차단(DROP)  [U] 차단해제  [Enter] 상세"
+                    _NM_META[$_NM_TOTAL]="conn|${_f1}|${_cnt}"
+                    _NM_TOTAL=$((_NM_TOTAL + 1))
+                done < <(ss -nt state established state syn-recv 2>/dev/null | awk 'NR>1 {ip=$4; sub(/^\[/,"",ip); sub(/\]:[0-9]+$/,"",ip); sub(/:[0-9]+$/,"",ip); if(ip!="" && ip!="127.0.0.1" && ip!="::1") c[ip]++} END{for(i in c) print c[i], i}' | sort -rn | head -n 15)
+
+                # Listening ports
+                while read -r _f1 _f2 _f3; do
+                    [ -z "$_f2" ] && continue
+                    _NM_IDS[$_NM_TOTAL]="listen_${_NM_TOTAL}"
+                    _NM_NAMES[$_NM_TOTAL]="[LISTEN] ${_f2}"
+                    _NM_STATE[$_NM_TOTAL]="info"
+                    _NM_COL2[$_NM_TOTAL]="${_f1}"
+                    _NM_COL3[$_NM_TOTAL]="${_f3:--}"
+                    _NM_META[$_NM_TOTAL]="listen|${_f1}|${_f2} ${_f3}"
+                    _NM_TOTAL=$((_NM_TOTAL + 1))
+                done < <(ss -tulnp 2>/dev/null | awk 'NR>1 {print $1, $5, $7}' | head -n 30)
+            elif command -v netstat >/dev/null 2>&1; then
+                while read -r _f1 _f2 _f3; do
+                    [ -z "$_f2" ] && continue
+                    _NM_IDS[$_NM_TOTAL]="listen_${_NM_TOTAL}"
+                    _NM_NAMES[$_NM_TOTAL]="[LISTEN] ${_f2}"
+                    _NM_STATE[$_NM_TOTAL]="info"
+                    _NM_COL2[$_NM_TOTAL]="${_f1}"
+                    _NM_COL3[$_NM_TOTAL]="${_f3:--}"
+                    _NM_META[$_NM_TOTAL]="listen|${_f1}|${_f2} ${_f3}"
+                    _NM_TOTAL=$((_NM_TOTAL + 1))
+                done < <(netstat -tulnp 2>/dev/null | awk 'NR>2 {print $1, $4, $7}' | head -n 30)
+            fi
+            ;;
+
+        5) # VPN (Tailscale / WireGuard) & Active SSH
+            if command -v tailscale >/dev/null 2>&1; then
+                local _tsip _tsver
+                _tsver=$(tailscale version 2>/dev/null | head -n1)
+                _tsip=$(tailscale ip -4 2>/dev/null | head -n1)
+                _NM_IDS[$_NM_TOTAL]="ts_self"
+                _NM_NAMES[$_NM_TOTAL]="[TS] Tailscale Local"
+                [ -n "$_tsip" ] && _NM_STATE[$_NM_TOTAL]="up" || _NM_STATE[$_NM_TOTAL]="warn"
+                _NM_COL2[$_NM_TOTAL]="${_tsip:-not-logged-in}"
+                _NM_COL3[$_NM_TOTAL]="ver:${_tsver:-?}  ([u]Up [d]Down [m]서브메뉴[ts])"
+                _NM_META[$_NM_TOTAL]="ts_self|${_tsip}|"
+                _NM_TOTAL=$((_NM_TOTAL + 1))
+
+                while read -r _f1 _f2 _f3 _f4 _f5; do
+                    case "$_f1" in 100.*) ;; *) continue ;; esac
+                    _NM_IDS[$_NM_TOTAL]="ts_${_f1}"
+                    _NM_NAMES[$_NM_TOTAL]="[PEER] ${_f2}"
+                    case "$_f5" in
+                        *offline*) _NM_STATE[$_NM_TOTAL]="down" ;;
+                        *)         _NM_STATE[$_NM_TOTAL]="up" ;;
+                    esac
+                    _NM_COL2[$_NM_TOTAL]="$_f1"
+                    _NM_COL3[$_NM_TOTAL]="${_f4} ${_f5}"
+                    _NM_META[$_NM_TOTAL]="ts_peer|${_f1}|${_f2}"
+                    _NM_TOTAL=$((_NM_TOTAL + 1))
+                done < <(tailscale status 2>/dev/null | head -n 40)
+            else
+                _NM_IDS[$_NM_TOTAL]="ts_none"
+                _NM_NAMES[$_NM_TOTAL]="[TS] Tailscale 미설치"
+                _NM_STATE[$_NM_TOTAL]="warn"
+                _NM_COL2[$_NM_TOTAL]="not-installed"
+                _NM_COL3[$_NM_TOTAL]="[m] 또는 Enter -> [ts] Tailscale 설치/설정 서브메뉴 열기"
+                _NM_META[$_NM_TOTAL]="ts_none||"
+                _NM_TOTAL=$((_NM_TOTAL + 1))
+            fi
+
+            if command -v wg >/dev/null 2>&1; then
+                local _wgif
+                for _wgif in $(wg show interfaces 2>/dev/null); do
+                    _NM_IDS[$_NM_TOTAL]="wg_${_wgif}"
+                    _NM_NAMES[$_NM_TOTAL]="[WG] ${_wgif}"
+                    _NM_STATE[$_NM_TOTAL]="up"
+                    _NM_COL2[$_NM_TOTAL]="WireGuard"
+                    _NM_COL3[$_NM_TOTAL]="Enter 로 wg show ${_wgif} 상세 확인"
+                    _NM_META[$_NM_TOTAL]="wg|${_wgif}|"
+                    _NM_TOTAL=$((_NM_TOTAL + 1))
+                done
+            fi
+
+            # Active SSH logins
+            while IFS= read -r _line; do
+                [ -z "$_line" ] && continue
+                _f1=$(printf '%s\n' "$_line" | awk '{print $1}')
+                _f2=$(printf '%s\n' "$_line" | awk '{print $2}')
+                _NM_IDS[$_NM_TOTAL]="who_${_NM_TOTAL}"
+                _NM_NAMES[$_NM_TOTAL]="[SSH] ${_f1} (${_f2})"
+                _NM_STATE[$_NM_TOTAL]="info"
+                _NM_COL2[$_NM_TOTAL]="session"
+                _NM_COL3[$_NM_TOTAL]="$_line"
+                _NM_META[$_NM_TOTAL]="who|${_f1}|${_line}"
+                _NM_TOTAL=$((_NM_TOTAL + 1))
+            done < <(who 2>/dev/null | head -n 15)
+            ;;
+
+        6) # AllMenus: [n] 하단 전체 메뉴 & 서브메뉴 원클릭 런처
+            while IFS='|' read -r _f1 _f2 _f3 _f4; do
+                [ -z "$_f1" ] && continue
+                _NM_IDS[$_NM_TOTAL]="$_f1"
+                _NM_NAMES[$_NM_TOTAL]="[${_f1}] ${_f2}"
+                _NM_STATE[$_NM_TOTAL]="tool"
+                _NM_COL2[$_NM_TOTAL]="$_f3"
+                _NM_COL3[$_NM_TOTAL]="$_f4"
+                _NM_META[$_NM_TOTAL]="$_f1"
+                _NM_TOTAL=$((_NM_TOTAL + 1))
+            done <<'EOF'
+pve_ip|Proxmox IP 전환|[서브메뉴]|공인 ↔ 사설 ↔ DHCP 가이드 + 트러블슈팅 [pve_ip]
+idc_ip|IDC 무작정 IP 잡기|[서브메뉴]|선만 꽂고 DHCP/ARP 자동 탐색·할당·충돌감지·핑 [idc_ip]
+nic|물리/USB NIC 관리|[서브메뉴]|물리/USB NIC 찾기 · LED 깜빡임 · UP/DOWN · 탈착 감지 [nic]
+nmon|트래픽·속도·링크 점검|[서브메뉴]|iftop / nload / bmon / ethtool / speedtest [nmon]
+nset|IP설정·DHCP·재시작·NM|[서브메뉴]|vi3 / dhclient / OS별 네트워크 재시작 / nmcli / nmtui / IPv6 [nset]
+nfw|방화벽·DNS·서브넷계산|[서브메뉴]|UFW / iptables 백업·조회 / host 질의 / subnetcalc [nfw]
+ts|Tailscale VPN 관리|[서브메뉴]|설치 · 로그인 · 사설망 직결 · 서브넷 라우터 · 핑 [ts]
+dd|DDoS 공격 관리|[서브메뉴]|연결수 폭주 점검 · SYN Flood · IP 차단/해제 [dd]
+fn:net_owner|실효 네트워크 지배자 파악|[즉시진단]|NM / networkd / ifupdown / ifcfg 자동 판별 (net_owner_fn)
+fn:vi3_net|네트워크/DNS 설정 일괄편집|[설정편집]|ifcfg / netplan / interfaces / resolv.conf / hosts (vi3)
+fn:rnet_safe|안전 네트워크 재시작|[설정적용]|사전점검 + 자동롤백 안전 재시작 (rnet_safe_fn)
+fn:ip_sum|IPv4·라우팅·링크·ARP 요약|[즉시조회]|{ ip -4 a ; ip r ; ip l ; ip -4 n; } | cip
+fn:ip_color|IP·인터페이스 컬러 전체|[즉시조회]|ip a / gipa / gip2 컬러 출력
+fn:ip_brief|인터페이스·IP 간략 목록|[즉시조회]|ip -br a (IP 할당 인터페이스만 간략 출력)
+fn:ping|호스트/IP Ping 테스트|[즉시진단]|지정한 호스트/IP로 ICMP 핑 테스트 (기본 168.126.63.1)
+fn:trace|패킷 경로 추적 (traceroute)|[즉시진단]|지정한 호스트까지의 라우팅 홉 추적 (기본 google.com)
+fn:pub_ip|외부 공인 IP 즉시 조회|[즉시조회]|icanhazip.com / checkip.amazonaws.com 공인 IP 확인
+fn:ssh_ip|현재 SSH 접속 클라이언트 IP|[즉시조회]|who am i 로 현재 SSH 접속 원본 IP 출력
+fn:nmtui|NetworkManager TUI (nmtui)|[설정편집]|콘솔 GUI 네트워크 설정 도구 nmtui 실행
+fn:subnet|IP/CIDR 서브넷 계산기|[유틸리티]|subnetcalc 로 네트워크/브로드캐스트/호스트 범위 계산
+EOF
+            ;;
+    esac
+}
+
+_nm_build_view() {
+    _NM_VIEW=()
+    _NM_VCNT=0
+    local _i=0 _q _hay
+    _q=$(printf '%s' "$_NM_SEARCH" | tr '[:upper:]' '[:lower:]')
+    while [ "$_i" -lt "$_NM_TOTAL" ]; do
+        if [ -z "$_q" ]; then
+            _NM_VIEW[$_NM_VCNT]="$_i"
+            _NM_VCNT=$((_NM_VCNT + 1))
+        else
+            _hay=$(printf '%s %s %s %s' "${_NM_NAMES[$_i]}" "${_NM_COL2[$_i]}" "${_NM_COL3[$_i]}" "${_NM_META[$_i]}" | tr '[:upper:]' '[:lower:]')
+            case "$_hay" in
+                *"$_q"*)
+                    _NM_VIEW[$_NM_VCNT]="$_i"
+                    _NM_VCNT=$((_NM_VCNT + 1))
+                    ;;
+            esac
+        fi
+        _i=$((_i + 1))
+    done
+    [ "$_NM_CUR" -ge "$_NM_VCNT" ] && _NM_CUR=$((_NM_VCNT > 0 ? _NM_VCNT - 1 : 0))
+    [ "$_NM_CUR" -lt 0 ] && _NM_CUR=0
+    [ "$_NM_TOP" -gt "$_NM_CUR" ] && _NM_TOP="$_NM_CUR"
+}
+
+_nm_render_row() {
+    local _vidx="$1" _is_cur="$2"
+    local _idx="${_NM_VIEW[$_vidx]}"
+    local _st="${_NM_STATE[$_idx]}"
+    local _nm="${_NM_NAMES[$_idx]}"
+    local _c2="${_NM_COL2[$_idx]}"
+    local _c3="${_NM_COL3[$_idx]}"
+    local _mark=" " _bg="" _rst='\033[0m' _ico _gap=" "
+
+    if [ "$_NM_ENC" = "euckr" ]; then
+        _gap="  "
+        case "$_st" in
+            up)    _ico="●"; _bg="$_NM_RUN_BG" ;;
+            warn)  _ico="◐"; _bg='\033[1;33m' ;;
+            down)  _ico="○"; _bg='\033[0;31m' ;;
+            cfg)   _ico="◆"; _bg='\033[0;36m' ;;
+            tool)  _ico="▸"; _bg='\033[0;36m' ;;
+            *)     _ico="◇"; _bg='\033[0;37m' ;;
+        esac
+    else
+        case "$_st" in
+            up)    _ico="🟢"; _bg="$_NM_RUN_BG" ;;
+            warn)  _ico="🟡"; _bg='\033[1;33m' ;;
+            down)  _ico="🔴"; _bg='\033[0;31m' ;;
+            cfg)   _ico="📄"; _bg='\033[0;36m' ;;
+            tool)  _ico="🔧"; _bg='\033[0;36m' ;;
+            *)     _ico="🔹"; _bg='\033[0;37m' ;;
+        esac
+    fi
+
+    if [ "$_is_cur" = "1" ]; then
+        _mark="▶"
+        if [ "$_st" = "up" ]; then
+            _bg='\033[44;1;92m'
+        else
+            _bg='\033[44;1;37m'
+        fi
+    fi
+
+    [ "${#_nm}" -gt 30 ] && _nm="${_nm:0:29}~"
+    [ "${#_c2}" -gt 20 ] && _c2="${_c2:0:19}~"
+    local _c3_max=$((_NM_COLS - 60))
+    [ "$_c3_max" -lt 16 ] && _c3_max=16
+    [ "${#_c3}" -gt "$_c3_max" ] && _c3="${_c3:0:$((_c3_max - 1))}~"
+
+    _nm_p "${_bg} %s %s${_gap}%-30s  %-20s  %s\033[K${_rst}" "$_mark" "$_ico" "$_nm" "$_c2" "$_c3"
+}
+
+_nm_render_full() {
+    local _TS_LINES="" _TS_COLS=""
+    _get_term_size
+    _NM_LINES="${_TS_LINES:-24}"
+    _NM_COLS="${_TS_COLS:-100}"
+    [ "$_NM_LINES" -lt 16 ] && _NM_LINES=16
+    [ "$_NM_COLS" -lt 70 ] && _NM_COLS=70
+    _NM_PAGE=$((_NM_LINES - 9))
+    [ "$_NM_PAGE" -lt 5 ] && _NM_PAGE=5
+
+    if [ "$_NM_CUR" -lt "$_NM_TOP" ]; then
+        _NM_TOP="$_NM_CUR"
+    elif [ "$_NM_CUR" -ge $((_NM_TOP + _NM_PAGE)) ]; then
+        _NM_TOP=$((_NM_CUR - _NM_PAGE + 1))
+    fi
+
+    printf '\033[H'
+    # Line 1: Header
+    _nm_p '\033[1;36m◈ Network Management Studio [nms]\033[0m  \033[1;37m%s\033[0m  Owner:\033[1;33m%s\033[0m  GW:%s(%s)  Pub:%s  NIC:\033[1;32m%s\033[0m/%s\033[K\n' \
+        "$_NM_HOST" "$_NM_OWNER" "$_NM_GW" "$_NM_GW_DEV" "$_NM_PUB_IP" "$_NM_NIC_UP" "$_NM_NIC_TOT"
+
+    # Line 2: Tab Bar
+    local _t _tlbl _tbar=""
+    for _t in 1 2 3 4 5 6; do
+        case "$_t" in
+            1) _tlbl="1:NICs&IP" ;;
+            2) _tlbl="2:Routes&DNS" ;;
+            3) _tlbl="3:Configs" ;;
+            4) _tlbl="4:FW&DDoS" ;;
+            5) _tlbl="5:VPN&SSH" ;;
+            6) _tlbl="6:AllMenus(20)" ;;
+        esac
+        if [ "$_t" = "$_NM_TAB" ]; then
+            _tbar="${_tbar}\033[46;1;30m [${_tlbl}] \033[0m "
+        else
+            _tbar="${_tbar}\033[0;37m ${_tlbl} \033[0m "
+        fi
+    done
+    _nm_p "${_tbar}\033[K\n"
+
+    # Line 3: Divider + Search / Loading status
+    if [ "${_NM_LOADING:-0}" = "1" ]; then
+        _nm_p '\033[0;36m──────\033[0m \033[1;33m(네트워크 정보 불러오는 중...)\033[0m \033[0;36m──────────────────────────────────────────\033[0m\033[K\n'
+    elif [ -n "$_NM_SEARCH" ]; then
+        _nm_p '\033[0;36m──────\033[0m \033[1;33m[검색: %s (%d건)]\033[0m \033[0;36m──────────────────────────────────────────\033[0m\033[K\n' "$_NM_SEARCH" "$_NM_VCNT"
+    else
+        _nm_p '\033[0;36m──────\033[0m \033[1;37m(%d건)\033[0m \033[0;36m────────────────────────────────────────────────────────\033[0m\033[K\n' "$_NM_VCNT"
+    fi
+
+    # Line 4: Column Header
+    case "$_NM_TAB" in
+        1) _nm_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "INTERFACE [TYPE]" "STATE / SPEED" "IPv4 / TRAFFIC (RX·TX)" ;;
+        2) _nm_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "TARGET / ENTRY" "DEV / TYPE" "DETAIL" ;;
+        3) _nm_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "CONFIG FILE PATH" "CATEGORY / SIZE" "MODIFIED / PREVIEW" ;;
+        4) _nm_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "TYPE / TARGET" "STATUS / CONNS" "PROCESS / ACTION" ;;
+        5) _nm_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "VPN / SESSION" "IP / TYPE" "STATUS / INFO" ;;
+        6) _nm_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "[KEY] MENU / ACTION" "CATEGORY" "DESCRIPTION" ;;
+    esac
+
+    # Lines 5..(5+PAGE-1): List rows
+    local _r=0 _v
+    while [ "$_r" -lt "$_NM_PAGE" ]; do
+        _v=$((_NM_TOP + _r))
+        if [ "$_v" -lt "$_NM_VCNT" ]; then
+            if [ "$_v" -eq "$_NM_CUR" ]; then
+                _nm_render_row "$_v" 1
+            else
+                _nm_render_row "$_v" 0
+            fi
+            printf '\n'
+        else
+            if [ "$_r" -eq 0 ] && [ "${_NM_LOADING:-0}" = "1" ]; then
+                _nm_p '   \033[1;33m⏳ 네트워크 상태를 수집하는 중입니다... 잠시만 기다려 주세요.\033[0m\033[K\n'
+            elif [ "$_r" -eq 0 ] && [ "$_NM_VCNT" -eq 0 ]; then
+                _nm_p '   \033[0;33m(표시할 항목이 없습니다. Tab/1~6 으로 이동하거나 r 로 새로고침)\033[0m\033[K\n'
+            else
+                printf '\033[K\n'
+            fi
+        fi
+        _r=$((_r + 1))
+    done
+
+    # Footer: Tab-specific hotkeys
+    _nm_p '\033[0;36m──────────────────────────────────────────────────────────────────────\033[0m\033[K\n'
+    case "$_NM_TAB" in
+        1) _nm_p '\033[1;33m[Enter]\033[0m액션메뉴 \033[1;32m[u]\033[0mUP/DOWN \033[1;36m[D]\033[0mDHCP갱신 \033[1;35m[a]\033[0mIP추가/삭제 \033[1;33m[b]\033[0mLED깜빡 \033[1;32m[t]\033[0m트래픽 \033[1;36m[i]\033[0m상세 \033[1;31m[S]\033[0m안전재시작\033[K\n' ;;
+        2) _nm_p '\033[1;33m[Enter/i]\033[0m상세 \033[1;32m[g]\033[0mGW핑 \033[1;36m[p]\033[0mPing \033[1;35m[T]\033[0mTraceroute \033[1;33m[d]\033[0mDNS질의 \033[1;32m[P]\033[0m공인IP갱신 \033[1;36m[o]\033[0m지배자진단 \033[1;37m[e]\033[0mresolv편집\033[K\n' ;;
+        3) _nm_p '\033[1;33m[Enter/e]\033[0m파일편집(vi2) \033[1;36m[v]\033[0m전체일괄편집(vi3) \033[1;37m[i]\033[0m미리보기 \033[1;32m[n]\033[0mnmtui \033[1;31m[S]\033[0m설정적용/안전재시작\033[K\n' ;;
+        4) _nm_p '\033[1;33m[Enter/i]\033[0m상세 \033[1;31m[B]\033[0m선택IP차단 \033[1;32m[U]\033[0mIP차단해제 \033[1;36m[L]\033[0miptables규칙 \033[1;35m[b]\033[0miptables백업 \033[1;33m[s]\033[0m연결통계\033[K\n' ;;
+        5) _nm_p '\033[1;33m[Enter/i]\033[0m상세/Ping \033[1;32m[u]\033[0mTailscale Up \033[1;31m[d]\033[0mDown \033[1;36m[p]\033[0mPeer Ping \033[1;35m[m]\033[0mTailscale서브메뉴[ts]\033[K\n' ;;
+        6) _nm_p '\033[1;33m[Enter]\033[0m선택한 네트워크 서브메뉴/명령 실행 (종료 후 nms 자동 복귀)  \033[1;36m[/]\033[0m키워드검색\033[K\n' ;;
+    esac
+    _nm_p '\033[0;37m[↑↓]이동 [←→/Tab/1-6]탭전환 [/]검색 [r]새로고침 [?]도움말 [q]종료\033[0m\033[K\n'
+    _nm_p '\033[1;32m%s\033[0m\033[K' "${_NM_MSG:-}"
+    _NM_DIRTY=0
+    _NM_PREV_CUR="$_NM_CUR"
+    _NM_PREV_TOP="$_NM_TOP"
+}
+
+_nm_render_delta() {
+    if [ "$_NM_DIRTY" = "1" ] || [ "$_NM_TOP" -ne "$_NM_PREV_TOP" ] || [ "$_NM_CUR" -lt "$_NM_TOP" ] || [ "$_NM_CUR" -ge $((_NM_TOP + _NM_PAGE)) ]; then
+        _nm_render_full
+        return
+    fi
+    if [ "$_NM_PREV_CUR" -ne "$_NM_CUR" ]; then
+        local _r1=$((5 + _NM_PREV_CUR - _NM_TOP))
+        local _r2=$((5 + _NM_CUR - _NM_TOP))
+        printf '\033[%d;1H' "$_r1"
+        _nm_render_row "$_NM_PREV_CUR" 0
+        printf '\033[%d;1H' "$_r2"
+        _nm_render_row "$_NM_CUR" 1
+        _NM_PREV_CUR="$_NM_CUR"
+    fi
+}
+
+_nm_load_tab_async() {
+    local _tmp _done _had_m _i _f1 _f2 _f3 _f4 _f5 _f6 _f7
+    while true; do
+        _NM_IDS=()
+        _NM_NAMES=()
+        _NM_STATE=()
+        _NM_COL2=()
+        _NM_COL3=()
+        _NM_META=()
+        _NM_TOTAL=0
+        _NM_VIEW=()
+        _NM_VCNT=0
+        if [ "$_NM_TAB" = "6" ]; then
+            _NM_LOADING=0
+            _nm_load_tab
+            _nm_build_view
+            _NM_MSG=""
+            _NM_DIRTY=1
+            return 0
+        fi
+        _NM_LOADING=1
+        _NM_MSG="⏳ 네트워크 데이터 불러오는 중... ([←→/Tab/1-6] 다른 탭으로 즉시 이동)"
+        _NM_DIRTY=1
+        _nm_render_full
+
+        _tmp=$(mktemp /tmp/nms_tab.XXXXXX 2>/dev/null || echo "/tmp/nms_tab.$$")
+        _done="${_tmp}.done"
+        _NM_BG_TMP="$_tmp"
+        rm -f "$_tmp" "${_tmp}.tmp" "$_done" 2>/dev/null
+
+        _had_m=0
+        case "$-" in *m*) _had_m=1; set +m ;; esac
+        (
+            _nm_load_tab
+            _i=0
+            : > "${_tmp}.tmp"
+            while [ "$_i" -lt "$_NM_TOTAL" ]; do
+                printf '%s\037%s\037%s\037%s\037%s\037%s\037.\n' \
+                    "${_NM_IDS[$_i]}" "${_NM_NAMES[$_i]}" "${_NM_STATE[$_i]}" \
+                    "${_NM_COL2[$_i]}" "${_NM_COL3[$_i]}" "${_NM_META[$_i]}" >> "${_tmp}.tmp"
+                _i=$((_i + 1))
+            done
+            mv -f "${_tmp}.tmp" "$_tmp" 2>/dev/null
+            : > "$_done"
+        ) </dev/null >/dev/null 2>&1 &
+        _NM_BG_PID=$!
+        [ "$_had_m" = "1" ] && set -m
+
+        _tui_poll_tab_load "$_done" "$_NM_TAB" "$_NM_ENC" "_nm_p" 6
+        case "$_TUI_POLL_ACT" in
+            tab)
+                _tui_bg_cleanup "$_NM_BG_PID" "$_NM_BG_TMP"
+                _NM_BG_PID=""; _NM_BG_TMP=""
+                _NM_TAB="$_TUI_POLL_VAL"; _NM_CUR=0; _NM_TOP=0; _NM_SEARCH=""
+                continue
+                ;;
+            reload)
+                _tui_bg_cleanup "$_NM_BG_PID" "$_NM_BG_TMP"
+                _NM_BG_PID=""; _NM_BG_TMP=""
+                continue
+                ;;
+            quit)
+                _tui_bg_cleanup "$_NM_BG_PID" "$_NM_BG_TMP"
+                _NM_BG_PID=""; _NM_BG_TMP=""
+                _NM_LOADING=0; _NM_REQ_QUIT=1
+                return 0
+                ;;
+        esac
+
+        _had_m=0
+        case "$-" in *m*) _had_m=1; set +m ;; esac
+        wait "$_NM_BG_PID" 2>/dev/null
+        [ "$_had_m" = "1" ] && set -m
+
+        _NM_TOTAL=0
+        if [ -f "$_tmp" ]; then
+            while IFS=$'\x1f' read -r _f1 _f2 _f3 _f4 _f5 _f6 _f7; do
+                _NM_IDS[$_NM_TOTAL]="$_f1"
+                _NM_NAMES[$_NM_TOTAL]="$_f2"
+                _NM_STATE[$_NM_TOTAL]="$_f3"
+                _NM_COL2[$_NM_TOTAL]="$_f4"
+                _NM_COL3[$_NM_TOTAL]="$_f5"
+                _NM_META[$_NM_TOTAL]="$_f6"
+                _NM_TOTAL=$((_NM_TOTAL + 1))
+            done < "$_tmp"
+        fi
+        rm -f "$_tmp" "${_tmp}.tmp" "$_done" 2>/dev/null
+        _NM_BG_PID=""; _NM_BG_TMP=""
+        _NM_LOADING=0
+        _nm_build_view
+        _NM_MSG=""
+        _NM_DIRTY=1
+        return 0
+    done
+}
+
+_nm_show_help() {
+    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+    _nm_p '\033[1;36m◈ Network Management Studio [nms] 단축키 도움말\033[0m\n\n'
+    _nm_p '  \033[1;33m[공통]\033[0m\n'
+    _nm_p '    ↑/↓, j/k, PgUp/PgDn : 항목 이동          ←/→, Tab, 1~6 : 탭 전환\n'
+    _nm_p '    /                   : 실시간 키워드 필터  ESC           : 검색 해제\n'
+    _nm_p '    r                   : 상태/목록 새로고침  q             : 종료\n\n'
+    _nm_p '  \033[1;33m[1:NICs&IP]\033[0m\n'
+    _nm_p '    Enter: 액션메뉴  u: UP/DOWN 토글  D: DHCP 갱신  a: IP 추가/삭제\n'
+    _nm_p '    b: 포트 LED 깜빡(ethtool -p)  t: 실시간 트래픽  i: 상세  S: 안전 재시작\n\n'
+    _nm_p '  \033[1;33m[2:Routes&DNS]\033[0m\n'
+    _nm_p '    Enter/i: 상세  g: 기본 GW 핑  p: Ping  T: Traceroute  d: DNS 질의\n'
+    _nm_p '    P: 외부 공인 IP 갱신  o: 실효 지배자 진단  e: /etc/resolv.conf 편집\n\n'
+    _nm_p '  \033[1;33m[3:Configs]\033[0m\n'
+    _nm_p '    Enter/e: 선택 파일 vi2 편집  v: 전체 설정 vi3 일괄편집  i: 미리보기\n'
+    _nm_p '    n: nmtui 실행  S: 설정 적용 / 안전 네트워크 재시작\n\n'
+    _nm_p '  \033[1;33m[4:FW&DDoS]\033[0m\n'
+    _nm_p '    Enter/i: 상세  B: 선택 IP 즉시차단(DROP)  U: 차단해제  L: iptables 규칙\n'
+    _nm_p '    b: iptables 백업  s: SYN/ESTAB 연결수 통계\n\n'
+    _nm_p '  \033[1;33m[5:VPN&SSH]\033[0m\n'
+    _nm_p '    Enter/i: 상세/Ping  u: Tailscale Up  d: Down  p: Peer Ping  m: [ts] 서브메뉴\n\n'
+    _nm_p '  \033[1;33m[6:AllMenus(20)]\033[0m\n'
+    _nm_p '    [n] 하단 전체 서브메뉴(pve_ip/idc_ip/nic/nmon/nset/nfw/ts/dd) 및\n'
+    _nm_p '    즉시 진단 명령어 20종을 검색(/) 후 Enter 로 즉시 실행 (종료 시 자동 복귀)\n'
+    _nm_pause
+}
+
+_nm_nic_action() {
+    local _act="$1" _idx="$2"
+    local _dev _bus _adm _ip4 _mac _ans _cidr _sel
+    IFS='|' read -r _dev _bus _adm _ip4 _mac < <(printf '%s\n' "${_NM_META[$_idx]}")
+
+    if [ "$_act" = "menu" ]; then
+        tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+        _nm_p '\033[1;36m◈ 인터페이스 액션 메뉴: %s [%s]\033[0m  (현재: %s / %s)\n\n' "$_dev" "$_bus" "$_adm" "$_ip4"
+        _nm_p '  1) UP / DOWN 토글\n'
+        _nm_p '  2) DHCP IP 갱신 (dhclient)\n'
+        _nm_p '  3) 임시 IP/CIDR 추가 또는 삭제\n'
+        _nm_p '  4) 포트 LED 깜빡이기 (ethtool -p 10초)\n'
+        _nm_p '  5) 실시간 트래픽 모니터링 (iftop / nload / bmon)\n'
+        _nm_p '  6) 상세 정보 (ip -s -d link + ethtool + 드라이버)\n'
+        _nm_p '  7) 안전 네트워크 재시작 (rnet_safe_fn)\n'
+        _nm_p '  8) nmtui 실행\n'
+        _nm_p '  0) 취소\n\n'
+        read -p "선택 [0]: " _sel </dev/tty
+        case "$_sel" in
+            1) _act="toggle" ;;
+            2) _act="dhcp" ;;
+            3) _act="ip_edit" ;;
+            4) _act="blink" ;;
+            5) _act="traffic" ;;
+            6) _act="inspect" ;;
+            7) _nm_safe_restart; _nm_load_summary; _nm_load_tab; _nm_build_view; return 0 ;;
+            8) tput cnorm 2>/dev/null; stty echo 2>/dev/null; nmtui; _nm_load_summary; _nm_load_tab; _nm_build_view; return 0 ;;
+            *) return 0 ;;
+        esac
+    fi
+
+    case "$_act" in
+        toggle)
+            if [ "$_adm" = "UP" ]; then
+                tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                _nm_p '\033[1;31m⚠ 인터페이스 비활성화(DOWN): %s (%s)\033[0m\n' "$_dev" "$_ip4"
+                [ "$_dev" = "$_NM_GW_DEV" ] && _nm_p '\033[1;33m[주의] 기본 게이트웨이(%s) 인터페이스입니다! 원격 SSH가 끊길 수 있습니다.\033[0m\n' "$_NM_GW_DEV"
+                read -p "정말 DOWN 할까요? [y/N]: " _ans </dev/tty
+                if printf '%s' "$_ans" | grep -qE '^[Yy]$'; then
+                    ip link set "$_dev" down 2>/dev/null || ifconfig "$_dev" down 2>/dev/null
+                    _NM_MSG="✔ ${_dev} DOWN 완료"
+                else
+                    _NM_MSG="취소됨: ${_dev}"
+                fi
+            else
+                ip link set "$_dev" up 2>/dev/null || ifconfig "$_dev" up 2>/dev/null
+                _NM_MSG="✔ ${_dev} UP 완료"
+            fi
+            _nm_load_summary; _nm_load_tab; _nm_build_view
+            ;;
+        dhcp)
+            tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+            _nm_p '\033[1;36m◈ DHCP IP 갱신: %s\033[0m\n' "$_dev"
+            read -p "${_dev} 의 DHCP 임대를 갱신할까요? [y/N]: " _ans </dev/tty
+            if printf '%s' "$_ans" | grep -qE '^[Yy]$'; then
+                if command -v dhclient >/dev/null 2>&1; then
+                    dhclient -r "$_dev" 2>/dev/null
+                    dhclient -v "$_dev"
+                elif command -v udhcpc >/dev/null 2>&1; then
+                    udhcpc -i "$_dev"
+                elif command -v nmcli >/dev/null 2>&1; then
+                    nmcli device reapply "$_dev"
+                else
+                    _nm_p '\033[1;31mdhclient / udhcpc / nmcli 를 찾을 수 없습니다.\033[0m\n'
+                fi
+                _nm_load_summary; _nm_load_tab; _nm_build_view
+                _NM_MSG="✔ DHCP 갱신 완료: ${_dev}"
+                _nm_pause
+            fi
+            ;;
+        ip_edit)
+            tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+            _nm_p '\033[1;36m◈ 임시 IP/CIDR 추가·삭제: %s\033[0m  (현재: %s)\n\n' "$_dev" "$_ip4"
+            _nm_p '  1) IP 추가 (ip addr add)\n  2) IP 삭제 (ip addr del)\n  0) 취소\n\n'
+            read -p "선택 [0]: " _sel </dev/tty
+            if [ "$_sel" = "1" ] || [ "$_sel" = "2" ]; then
+                read -p "IP/CIDR 입력 (예: 192.168.0.50/24): " _cidr </dev/tty
+                if [ -n "$_cidr" ]; then
+                    if [ "$_sel" = "1" ]; then
+                        ip addr add "$_cidr" dev "$_dev" && _NM_MSG="✔ IP 추가: ${_cidr} -> ${_dev}" || _NM_MSG="✖ IP 추가 실패"
+                    else
+                        ip addr del "$_cidr" dev "$_dev" && _NM_MSG="✔ IP 삭제: ${_cidr} <- ${_dev}" || _NM_MSG="✖ IP 삭제 실패"
+                    fi
+                    _nm_load_summary; _nm_load_tab; _nm_build_view
+                    _nm_pause
+                fi
+            fi
+            ;;
+        blink)
+            tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+            _nm_p '\033[1;33m◈ 물리 포트 LED 10초 깜빡임: %s\033[0m\n' "$_dev"
+            if command -v ethtool >/dev/null 2>&1; then
+                ethtool -p "$_dev" 10
+                _NM_MSG="✔ LED 깜빡임 완료: ${_dev}"
+            else
+                _nm_p '\033[1;31methtool 이 설치되어 있지 않습니다.\033[0m\n'
+                _NM_MSG="✖ ethtool 미설치"
+            fi
+            _nm_pause
+            ;;
+        traffic)
+            tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+            if command -v iftop >/dev/null 2>&1; then
+                iftop -i "$_dev" -nP
+            elif command -v nload >/dev/null 2>&1; then
+                nload "$_dev"
+            elif command -v bmon >/dev/null 2>&1; then
+                bmon -p "$_dev"
+            else
+                _nm_p '\033[1;36m◈ 인터페이스 패킷 통계 (iftop/nload 미설치 -> ip -s link)\033[0m\n'
+                ip -s link show "$_dev" 2>/dev/null || ifconfig "$_dev"
+                _nm_pause
+            fi
+            ;;
+        inspect)
+            tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+            _nm_p '\033[1;36m◈ 인터페이스 상세 정보: %s [%s]\033[0m\n\n' "$_dev" "$_bus"
+            ip -s -d addr show dev "$_dev" 2>/dev/null || ifconfig "$_dev"
+            if command -v ethtool >/dev/null 2>&1; then
+                _nm_p '\n\033[1;33m[ethtool %s]\033[0m\n' "$_dev"
+                ethtool "$_dev" 2>/dev/null | head -n 25
+                _nm_p '\n\033[1;33m[ethtool -i %s]\033[0m\n' "$_dev"
+                ethtool -i "$_dev" 2>/dev/null
+            fi
+            _nm_pause
+            ;;
+    esac
+}
+
+_nm_run_tool() {
+    local _tkey="$1" _host="" _dns="" _cidr=""
+    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+    case "$_tkey" in
+        fn:net_owner)
+            _nm_run_owner_diag
+            _NM_MSG="✔ 실효 네트워크 지배자 진단 완료"
+            return 0
+            ;;
+        fn:vi3_net)
+            local _files
+            _files=$(ls -1 /etc/sysconfig/network /etc/sysconfig/network-scripts/ifcfg-* /etc/netplan/*.yaml /etc/network/interfaces /etc/network/interfaces.new /etc/network/interfaces.org /etc/resolv.conf /etc/hosts /etc/hostname /etc/sysctl.conf /etc/udev/rules.d/70-persistent-net.rules /etc/NetworkManager/NetworkManager.conf /run/systemd/resolve/stub-resolv.conf /etc/dhcp/dhclient.conf /etc/dhcpcd.conf 2>/dev/null)
+            if [ -n "$_files" ]; then
+                if declare -f vi3 >/dev/null 2>&1; then
+                    vi3 $_files
+                else
+                    vi $_files
+                fi
+                _NM_MSG="✔ 네트워크 설정 일괄 편집 완료"
+            else
+                _nm_p '\033[1;31m편집할 설정 파일을 찾지 못했습니다.\033[0m\n'
+                _nm_pause
+            fi
+            return 0
+            ;;
+        fn:rnet_safe)
+            _nm_safe_restart
+            return 0
+            ;;
+        fn:ip_sum)
+            { ip -4 a ; echo "--- ROUTE ---" ; ip r ; echo "--- LINK ---" ; ip l ; echo "--- ARP ---" ; ip -4 n; } | less -RX
+            _NM_MSG="✔ IPv4/라우팅/링크/ARP 요약 조회 완료"
+            return 0
+            ;;
+        fn:ip_color)
+            if declare -f cip >/dev/null 2>&1; then
+                ip a | cip | less -RX
+            else
+                ip a | less -RX
+            fi
+            _NM_MSG="✔ IP 컬러 전체 조회 완료"
+            return 0
+            ;;
+        fn:ip_brief)
+            _nm_p '\033[1;36m◈ 인터페이스 · IP 간략 목록\033[0m\n\n'
+            ip -br a 2>/dev/null | awk '$3 != "" {print $1, $2, $3}' || ifconfig -a
+            _nm_pause
+            _NM_MSG="✔ IP 간략 목록 조회 완료"
+            return 0
+            ;;
+        fn:ping)
+            read -p "Ping 대상 호스트/IP [168.126.63.1]: " _host </dev/tty
+            [ -z "$_host" ] && _host="168.126.63.1"
+            ping -c 4 "$_host"
+            _nm_pause
+            _NM_MSG="✔ Ping 완료: ${_host}"
+            return 0
+            ;;
+        fn:trace)
+            read -p "Traceroute 대상 호스트 [google.com]: " _host </dev/tty
+            [ -z "$_host" ] && _host="google.com"
+            if command -v traceroute >/dev/null 2>&1; then
+                traceroute "$_host"
+            elif command -v tracepath >/dev/null 2>&1; then
+                tracepath "$_host"
+            else
+                _nm_p '\033[1;31mtraceroute / tracepath 가 설치되어 있지 않습니다.\033[0m\n'
+            fi
+            _nm_pause
+            _NM_MSG="✔ Traceroute 완료: ${_host}"
+            return 0
+            ;;
+        fn:pub_ip)
+            _nm_p '\033[1;36m◈ 외부 공인 IP 조회 중...\033[0m\n\n'
+            _NM_PUB_IP=$(curl -m 2 -s icanhazip.com 2>/dev/null || wget -T 2 -qO- icanhazip.com 2>/dev/null || curl -m 2 -s checkip.amazonaws.com 2>/dev/null)
+            _NM_PUB_IP=$(printf '%s' "$_NM_PUB_IP" | tr -d ' \r\n')
+            _nm_p '  외부 공인 IP: \033[1;32m%s\033[0m\n' "${_NM_PUB_IP:-조회 실패}"
+            _nm_pause
+            _NM_MSG="✔ 공인 IP 갱신: ${_NM_PUB_IP:-실패}"
+            return 0
+            ;;
+        fn:ssh_ip)
+            _nm_p '\033[1;36m◈ 현재 SSH 접속 클라이언트 IP\033[0m\n\n'
+            who am i | awk -F'[():]' '{print "  Client IP: " $3}'
+            [ -n "${SSH_CONNECTION:-}" ] && _nm_p '  SSH_CONNECTION: %s\n' "$SSH_CONNECTION"
+            _nm_pause
+            _NM_MSG="✔ SSH 클라이언트 IP 조회 완료"
+            return 0
+            ;;
+        fn:nmtui)
+            if command -v nmtui >/dev/null 2>&1; then
+                nmtui
+                _NM_MSG="✔ nmtui 종료 후 복귀"
+            else
+                _nm_p '\033[1;31mnmtui 가 설치되어 있지 않습니다.\033[0m\n'
+                _nm_pause
+            fi
+            return 0
+            ;;
+        fn:subnet)
+            read -p "IP/CIDR 입력 [192.168.0.1/24]: " _cidr </dev/tty
+            [ -z "$_cidr" ] && _cidr="192.168.0.1/24"
+            if command -v subnetcalc >/dev/null 2>&1; then
+                subnetcalc "$_cidr"
+            elif command -v ipcalc >/dev/null 2>&1; then
+                ipcalc "$_cidr"
+            else
+                _nm_p '\033[1;31msubnetcalc / ipcalc 가 설치되어 있지 않습니다.\033[0m\n'
+            fi
+            _nm_pause
+            _NM_MSG="✔ 서브넷 계산 완료"
+            return 0
+            ;;
+        *)
+            if declare -f process_commands >/dev/null 2>&1; then
+                process_commands "$_tkey"
+            else
+                _nm_p '\033[1;31mprocess_commands 함수를 찾을 수 없습니다.\033[0m\n'
+                _nm_pause
+            fi
+            _NM_MSG="✔ 서브메뉴 종료 후 복귀: [${_tkey}]"
+            return 0
+            ;;
+    esac
+}
+
+nms() {
+    _nm_detect_env || return 1
+
+    _NM_TAB=1
+    _NM_CUR=0
+    _NM_TOP=0
+    _NM_PREV_CUR=0
+    _NM_PREV_TOP=0
+    _NM_SEARCH=""
+    _NM_LOADING=0
+    _NM_REQ_QUIT=0
+    _NM_BG_PID=""
+    _NM_BG_TMP=""
+    _NM_OWNER="-"; _NM_GW="-"; _NM_GW_DEV="-"; _NM_NIC_UP=0; _NM_NIC_TOT=0
+    _NM_DIRTY=1
+
+    local _old_trap _k _k2 _k3 _idx _ans _m1 _m2 _m3 _host _dns _tkey _bfile
+    _old_trap=$(trap -p INT)
+    trap '_tui_bg_cleanup "$_NM_BG_PID" "$_NM_BG_TMP"; tput cnorm 2>/dev/null; stty sane 2>/dev/null; printf "\n"; return 0' INT
+
+    tput civis 2>/dev/null
+    printf '\033[2J\033[H'
+
+    _nm_load_summary
+    _nm_load_tab_async
+    if [ "$_NM_REQ_QUIT" = "1" ]; then
+        tput cnorm 2>/dev/null; stty sane 2>/dev/null
+        [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+        printf '\n'; return 0
+    fi
+    _NM_MSG="✔ nms 준비 완료 (1~6 탭전환, 6:AllMenus 하단 전체메뉴, / 검색, ? 도움말)"
+
+    while true; do
+        _nm_render_delta
+        stty -echo 2>/dev/null
+        IFS= read -rsn1 _k </dev/tty
+
+        # Arrow / Page / Home / End escape sequences
+        if [ "$_k" = $'\x1b' ]; then
+            IFS= read -rsn1 -t 1 _k2 </dev/tty
+            if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                IFS= read -rsn1 -t 1 _k3 </dev/tty
+                case "$_k3" in
+                    A) [ "$_NM_CUR" -gt 0 ] && _NM_CUR=$((_NM_CUR - 1)) ;;
+                    B) [ "$_NM_CUR" -lt $((_NM_VCNT - 1)) ] && _NM_CUR=$((_NM_CUR + 1)) ;;
+                    C) _NM_TAB=$((_NM_TAB % 6 + 1)); _NM_CUR=0; _NM_TOP=0; _NM_SEARCH=""; _nm_load_tab_async; [ "$_NM_REQ_QUIT" = "1" ] && break ;;
+                    D) _NM_TAB=$(( (_NM_TAB + 4) % 6 + 1 )); _NM_CUR=0; _NM_TOP=0; _NM_SEARCH=""; _nm_load_tab_async; [ "$_NM_REQ_QUIT" = "1" ] && break ;;
+                    5) IFS= read -rsn1 -t 1 _ </dev/tty; _NM_CUR=$((_NM_CUR - _NM_PAGE)); [ "$_NM_CUR" -lt 0 ] && _NM_CUR=0; _NM_DIRTY=1 ;;
+                    6) IFS= read -rsn1 -t 1 _ </dev/tty; _NM_CUR=$((_NM_CUR + _NM_PAGE)); [ "$_NM_CUR" -ge "$_NM_VCNT" ] && _NM_CUR=$((_NM_VCNT > 0 ? _NM_VCNT - 1 : 0)); _NM_DIRTY=1 ;;
+                    H) _NM_CUR=0; _NM_DIRTY=1 ;;
+                    F) _NM_CUR=$((_NM_VCNT > 0 ? _NM_VCNT - 1 : 0)); _NM_DIRTY=1 ;;
+                esac
+            else
+                if [ -n "$_NM_SEARCH" ]; then
+                    _NM_SEARCH=""; _NM_CUR=0; _NM_TOP=0; _nm_build_view; _NM_DIRTY=1
+                fi
+            fi
+            continue
+        fi
+
+        case "$_k" in
+            q|Q) break ;;
+            $'\t')
+                _NM_TAB=$((_NM_TAB % 6 + 1)); _NM_CUR=0; _NM_TOP=0; _NM_SEARCH=""
+                _nm_load_tab_async
+                [ "$_NM_REQ_QUIT" = "1" ] && break
+                ;;
+            1|2|3|4|5|6)
+                if [ "$_NM_TAB" != "$_k" ]; then
+                    _NM_TAB="$_k"; _NM_CUR=0; _NM_TOP=0; _NM_SEARCH=""
+                    _nm_load_tab_async
+                    [ "$_NM_REQ_QUIT" = "1" ] && break
+                fi
+                ;;
+            k) [ "$_NM_CUR" -gt 0 ] && _NM_CUR=$((_NM_CUR - 1)) ;;
+            j) [ "$_NM_CUR" -lt $((_NM_VCNT - 1)) ] && _NM_CUR=$((_NM_CUR + 1)) ;;
+            \?|h)
+                _nm_show_help; _NM_DIRTY=1; tput civis 2>/dev/null ;;
+            /)
+                tput cnorm 2>/dev/null; stty echo 2>/dev/null
+                _nm_p '\n검색어 입력 (빈 값=초기화): '
+                IFS= read -r _NM_SEARCH </dev/tty
+                _NM_CUR=0; _NM_TOP=0; _nm_build_view; _NM_DIRTY=1; tput civis 2>/dev/null
+                ;;
+            r)
+                _nm_load_summary
+                _nm_load_tab_async
+                [ "$_NM_REQ_QUIT" = "1" ] && break
+                _NM_MSG="✔ 네트워크 상태 새로고침 완료"
+                _NM_DIRTY=1
+                ;;
+            *)
+                _idx=""
+                [ "$_NM_VCNT" -gt 0 ] && _idx="${_NM_VIEW[$_NM_CUR]}"
+                case "$_NM_TAB" in
+                    1) # NICs & IP
+                        case "$_k" in
+                            "") [ -n "$_idx" ] && _nm_nic_action menu "$_idx"; _NM_DIRTY=1; tput civis 2>/dev/null ;;
+                            u)  [ -n "$_idx" ] && _nm_nic_action toggle "$_idx"; _NM_DIRTY=1; tput civis 2>/dev/null ;;
+                            D)  [ -n "$_idx" ] && _nm_nic_action dhcp "$_idx"; _NM_DIRTY=1; tput civis 2>/dev/null ;;
+                            a)  [ -n "$_idx" ] && _nm_nic_action ip_edit "$_idx"; _NM_DIRTY=1; tput civis 2>/dev/null ;;
+                            b)  [ -n "$_idx" ] && _nm_nic_action blink "$_idx"; _NM_DIRTY=1; tput civis 2>/dev/null ;;
+                            t)  [ -n "$_idx" ] && _nm_nic_action traffic "$_idx"; _NM_DIRTY=1; tput civis 2>/dev/null ;;
+                            i)  [ -n "$_idx" ] && _nm_nic_action inspect "$_idx"; _NM_DIRTY=1; tput civis 2>/dev/null ;;
+                            S)  _nm_safe_restart; _nm_load_summary; _nm_load_tab; _nm_build_view; _NM_DIRTY=1; tput civis 2>/dev/null ;;
+                        esac
+                        ;;
+
+                    2) # Routes & DNS
+                        case "$_k" in
+                            ""|i)
+                                [ -z "$_idx" ] && continue
+                                IFS='|' read -r _m1 _m2 _m3 < <(printf '%s\n' "${_NM_META[$_idx]}")
+                                if [ "$_m1" = "owner" ]; then
+                                    _nm_run_owner_diag
+                                else
+                                    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                    _nm_p '\033[1;36m◈ 라우팅 / DNS / ARP 상세\033[0m\n\n'
+                                    _nm_p '  항목: %s\n  값  : %s\n  상세: %s\n\n' "${_NM_NAMES[$_idx]}" "$_m2" "$_m3"
+                                    _nm_p '\033[1;33m[전체 IPv4 라우팅 테이블]\033[0m\n'
+                                    ip -4 route show 2>/dev/null || route -n
+                                    _nm_pause
+                                fi
+                                _NM_DIRTY=1; tput civis 2>/dev/null
+                                ;;
+                            g)
+                                tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                if [ "$_NM_GW" != "-" ]; then
+                                    _nm_p '\033[1;36m◈ 기본 게이트웨이 Ping: %s\033[0m\n\n' "$_NM_GW"
+                                    ping -c 4 "$_NM_GW"
+                                else
+                                    _nm_p '\033[1;31m기본 게이트웨이가 설정되어 있지 않습니다.\033[0m\n'
+                                fi
+                                _nm_pause; _NM_DIRTY=1; tput civis 2>/dev/null
+                                ;;
+                            p)  _nm_run_tool "fn:ping"; _NM_DIRTY=1; tput civis 2>/dev/null ;;
+                            T)  _nm_run_tool "fn:trace"; _NM_DIRTY=1; tput civis 2>/dev/null ;;
+                            d)
+                                tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                read -p "조회할 도메인 [byus.net]: " _host </dev/tty
+                                [ -z "$_host" ] && _host="byus.net"
+                                read -p "DNS 서버 [168.126.63.1]: " _dns </dev/tty
+                                [ -z "$_dns" ] && _dns="168.126.63.1"
+                                if command -v host >/dev/null 2>&1; then
+                                    host -a "$_host" "$_dns"
+                                elif command -v dig >/dev/null 2>&1; then
+                                    dig @"$_dns" "$_host" ANY
+                                elif command -v nslookup >/dev/null 2>&1; then
+                                    nslookup "$_host" "$_dns"
+                                else
+                                    _nm_p '\033[1;31mhost / dig / nslookup 을 찾을 수 없습니다.\033[0m\n'
+                                fi
+                                _nm_pause; _NM_DIRTY=1; tput civis 2>/dev/null
+                                ;;
+                            P)  _nm_run_tool "fn:pub_ip"; _nm_load_summary; _NM_DIRTY=1; tput civis 2>/dev/null ;;
+                            o)  _nm_run_owner_diag; _NM_DIRTY=1; tput civis 2>/dev/null ;;
+                            e)
+                                tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                if declare -f vi2 >/dev/null 2>&1; then vi2 /etc/resolv.conf; else vi /etc/resolv.conf; fi
+                                _nm_load_tab; _nm_build_view; _NM_MSG="✔ /etc/resolv.conf 편집 완료"
+                                _NM_DIRTY=1; tput civis 2>/dev/null
+                                ;;
+                        esac
+                        ;;
+
+                    3) # Configs
+                        case "$_k" in
+                            ""|e)
+                                [ -z "$_idx" ] && continue
+                                IFS='|' read -r _m1 _m2 < <(printf '%s\n' "${_NM_META[$_idx]}")
+                                tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                if declare -f vi2 >/dev/null 2>&1; then vi2 "$_m1"; else vi "$_m1"; fi
+                                _NM_MSG="✔ 편집 완료: ${_m1}"
+                                _nm_load_tab; _nm_build_view; _NM_DIRTY=1; tput civis 2>/dev/null
+                                ;;
+                            v)  _nm_run_tool "fn:vi3_net"; _nm_load_tab; _nm_build_view; _NM_DIRTY=1; tput civis 2>/dev/null ;;
+                            i)
+                                [ -z "$_idx" ] && continue
+                                IFS='|' read -r _m1 _m2 < <(printf '%s\n' "${_NM_META[$_idx]}")
+                                tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                less -RX "$_m1"
+                                _NM_DIRTY=1; tput civis 2>/dev/null
+                                ;;
+                            n)  _nm_run_tool "fn:nmtui"; _nm_load_summary; _nm_load_tab; _nm_build_view; _NM_DIRTY=1; tput civis 2>/dev/null ;;
+                            S)  _nm_safe_restart; _nm_load_summary; _nm_load_tab; _nm_build_view; _NM_DIRTY=1; tput civis 2>/dev/null ;;
+                        esac
+                        ;;
+
+                    4) # FW & DDoS
+                        case "$_k" in
+                            ""|i)
+                                [ -z "$_idx" ] && continue
+                                IFS='|' read -r _m1 _m2 _m3 < <(printf '%s\n' "${_NM_META[$_idx]}")
+                                tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                if [ "$_m1" = "conn" ]; then
+                                    _nm_p '\033[1;36m◈ 원격 IP 연결 상세: %s (연결수: %s)\033[0m\n\n' "$_m2" "$_m3"
+                                    ss -nt 2>/dev/null | grep "$_m2" | head -n 40
+                                elif [ "$_m1" = "fw" ]; then
+                                    _nm_p '\033[1;36m◈ 방화벽 상태 상세\033[0m\n\n'
+                                    command -v ufw >/dev/null 2>&1 && ufw status verbose 2>/dev/null
+                                    command -v iptables >/dev/null 2>&1 && iptables -L -v -n 2>/dev/null | head -n 50
+                                else
+                                    _nm_p '\033[1;36m◈ 리스닝 포트 상세\033[0m\n\n  %s  %s\n' "$_m2" "$_m3"
+                                fi
+                                _nm_pause; _NM_DIRTY=1; tput civis 2>/dev/null
+                                ;;
+                            B)
+                                [ -z "$_idx" ] && continue
+                                IFS='|' read -r _m1 _m2 _m3 < <(printf '%s\n' "${_NM_META[$_idx]}")
+                                if [ "$_m1" != "conn" ]; then
+                                    _NM_MSG="ℹ [CONN] IP 행을 선택한 뒤 B 를 누르세요"
+                                    _NM_DIRTY=1; continue
+                                fi
+                                tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                _nm_p '\033[1;31m⚠ IP 즉시 차단 (DROP): %s (현재 연결 %s개)\033[0m\n' "$_m2" "$_m3"
+                                read -p "정말 차단할까요? [y/N]: " _ans </dev/tty
+                                if printf '%s' "$_ans" | grep -qE '^[Yy]$'; then
+                                    iptables -I INPUT -s "$_m2" -j DROP && _NM_MSG="✔ IP 차단 완료: ${_m2}" || _NM_MSG="✖ IP 차단 실패"
+                                    _nm_load_tab; _nm_build_view
+                                fi
+                                _NM_DIRTY=1; tput civis 2>/dev/null
+                                ;;
+                            U)
+                                [ -z "$_idx" ] && continue
+                                IFS='|' read -r _m1 _m2 _m3 < <(printf '%s\n' "${_NM_META[$_idx]}")
+                                tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                local _uip="$_m2"
+                                [ "$_m1" != "conn" ] && { read -p "차단 해제할 IP 입력: " _uip </dev/tty; }
+                                if [ -n "$_uip" ]; then
+                                    iptables -D INPUT -s "$_uip" -j DROP 2>/dev/null && _NM_MSG="✔ IP 차단 해제: ${_uip}" || _NM_MSG="ℹ 차단 규칙 없음: ${_uip}"
+                                    _nm_pause
+                                fi
+                                _NM_DIRTY=1; tput civis 2>/dev/null
+                                ;;
+                            L)
+                                tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                { iptables -L -v -n 2>/dev/null; echo; command -v ufw >/dev/null 2>&1 && ufw status verbose 2>/dev/null; } | less -RX
+                                _NM_DIRTY=1; tput civis 2>/dev/null
+                                ;;
+                            b)
+                                _bfile=~/_iptables_save.$(date '+%Y%m%d_%H%M%S')
+                                if iptables-save > "$_bfile" 2>/dev/null; then
+                                    _NM_MSG="✔ iptables 백업 완료: ${_bfile}"
+                                else
+                                    _NM_MSG="✖ iptables-save 실패"
+                                fi
+                                _NM_DIRTY=1
+                                ;;
+                            s)
+                                tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                _nm_p '\033[1;36m◈ TCP 상태별 연결수 & 접속 IP TOP 20\033[0m\n\n'
+                                if command -v ss >/dev/null 2>&1; then
+                                    ss -s
+                                    echo
+                                    ss -nt | awk 'NR>1 {ip=$5; sub(/^\[/,"",ip); sub(/\]:[0-9]+$/,"",ip); sub(/:[0-9]+$/,"",ip); c[ip]++} END{for(i in c) printf "%5d  %s\n", c[i], i}' | sort -rn | head -n 20
+                                else
+                                    netstat -an | awk '/^tcp/{s[$6]++} END{for(k in s) printf "%-15s %d\n", k, s[k]}'
+                                fi
+                                _nm_pause; _NM_DIRTY=1; tput civis 2>/dev/null
+                                ;;
+                        esac
+                        ;;
+
+                    5) # VPN & SSH
+                        case "$_k" in
+                            ""|i)
+                                [ -z "$_idx" ] && continue
+                                IFS='|' read -r _m1 _m2 _m3 < <(printf '%s\n' "${_NM_META[$_idx]}")
+                                if [ "$_m1" = "ts_none" ]; then
+                                    _nm_run_tool "ts"
+                                    _nm_load_tab; _nm_build_view
+                                elif [ "$_m1" = "ts_peer" ]; then
+                                    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                    _nm_p '\033[1;36m◈ Tailscale Peer Ping: %s (%s)\033[0m\n\n' "$_m3" "$_m2"
+                                    tailscale ping -c 4 "$_m2"
+                                    _nm_pause
+                                elif [ "$_m1" = "wg" ]; then
+                                    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                    wg show "$_m2"
+                                    _nm_pause
+                                else
+                                    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                    command -v tailscale >/dev/null 2>&1 && tailscale status 2>/dev/null
+                                    echo
+                                    who 2>/dev/null
+                                    _nm_pause
+                                fi
+                                _NM_DIRTY=1; tput civis 2>/dev/null
+                                ;;
+                            u)
+                                tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                if command -v tailscale >/dev/null 2>&1; then
+                                    tailscale up && _NM_MSG="✔ Tailscale UP 완료" || _NM_MSG="✖ Tailscale UP 실패"
+                                else
+                                    _NM_MSG="ℹ Tailscale 미설치 (m 키로 [ts] 설치 메뉴)"
+                                fi
+                                _nm_load_tab; _nm_build_view; _nm_pause; _NM_DIRTY=1; tput civis 2>/dev/null
+                                ;;
+                            d)
+                                if command -v tailscale >/dev/null 2>&1; then
+                                    tailscale down && _NM_MSG="✔ Tailscale DOWN 완료" || _NM_MSG="✖ Tailscale DOWN 실패"
+                                    _nm_load_tab; _nm_build_view
+                                fi
+                                _NM_DIRTY=1
+                                ;;
+                            p)
+                                [ -z "$_idx" ] && continue
+                                IFS='|' read -r _m1 _m2 _m3 < <(printf '%s\n' "${_NM_META[$_idx]}")
+                                if [ "$_m1" = "ts_peer" ]; then
+                                    tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                                    tailscale ping -c 4 "$_m2"
+                                    _nm_pause; _NM_DIRTY=1; tput civis 2>/dev/null
+                                fi
+                                ;;
+                            m)
+                                _nm_run_tool "ts"
+                                _nm_load_summary; _nm_load_tab; _nm_build_view
+                                _NM_DIRTY=1; tput civis 2>/dev/null
+                                ;;
+                        esac
+                        ;;
+
+                    6) # AllMenus (20 items)
+                        case "$_k" in
+                            "")
+                                [ -z "$_idx" ] && continue
+                                _tkey="${_NM_IDS[$_idx]}"
+                                _nm_run_tool "$_tkey"
+                                _nm_load_summary; _nm_load_tab; _nm_build_view
+                                _NM_DIRTY=1; tput civis 2>/dev/null
+                                ;;
+                        esac
+                        ;;
+                esac
+                ;;
+        esac
+    done
+
+    tput cnorm 2>/dev/null
+    stty sane 2>/dev/null
+    [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
     printf '\n'
 }
 
