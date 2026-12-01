@@ -25754,6 +25754,2097 @@ hms() {
 addon_tui() { hms "$@"; }
 
 # ==============================================================================
+# 통합 시스템 로그 · 열린파일 · 해킹/장애 특화 점검 TUI: lgms
+# (Log, Open-File & Security Guard Studio)
+# - [l] 시스템 로그 / 열린파일 관리 메뉴의 Unified TUI 스튜디오
+# - Tab 1: SysLogs   (systemd journal + /var/log 자동감지 + 최근 60분 수정로그)
+# - Tab 2: OpenFiles (LISTEN / ESTAB / (deleted) 유령파일 / FD Top / 디렉터리 점유)
+# - Tab 3: HackAudit (브루트포스 / 은닉실행 / deleted exe / 크론·계정변조 / 웹셸·SUID)
+# - Tab 4: FaultDiag (OOM / 디스크·Inode 고갈 / RO-FS / D-state / 웹·DB·메일 병목 1분진단)
+# - Tab 5: Ban&FW    (실시간 폭주 IP / Fail2ban / iptables DROP / 자기 IP 보호 차단·해제)
+# - Tab 6: AllTools  (기존 [l] 전체 도구 + 진단 리포트 + 연관 서브메뉴)
+# - 공통 256색 테마(_tui_theme_init), 비동기 로딩(_tui_poll_tab_load), Bash 2.x/3.x+ & EUC-KR 호환
+# - command ss 사용(go.sh ss() 함수 충돌 방어), /root/tmp 우선 사용(daemonwatch 오탐 방어)
+# ==============================================================================
+
+_lg_p() {
+    local _fmt="$1"
+    shift
+    if [ "$_LG_ENC" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
+        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+    else
+        printf "$_fmt" "$@"
+    fi
+}
+
+_lg_fit() {
+    if declare -f _tm_fit >/dev/null 2>&1; then
+        _tm_fit "$1" "${2:-16}" "${3:-0}"
+        _LG_FIT="$_TM_FIT"
+        return 0
+    fi
+    local _s="$1" _maxw="${2:-16}" _pad="${3:-0}"
+    _s="${_s//$'\r'/}"; _s="${_s//$'\n'/ }"
+    [ "${#_s}" -gt "$_maxw" ] && _s="${_s:0:$((_maxw - 1))}~"
+    if [ "$_pad" = "1" ]; then
+        while [ "${#_s}" -lt "$_maxw" ]; do _s="${_s} "; done
+    fi
+    _LG_FIT="$_s"
+}
+
+_lg_tmpdir() {
+    if [ -d /root ] && [ -w /root ]; then
+        [ -d /root/tmp ] || { mkdir -p /root/tmp 2>/dev/null && chmod 700 /root/tmp 2>/dev/null; }
+        if [ -d /root/tmp ] && [ -w /root/tmp ]; then
+            printf '%s' "/root/tmp"
+            return 0
+        fi
+    fi
+    printf '%s' "${TMPDIR:-/tmp}"
+}
+
+_lg_pause() {
+    _lg_p "\n${_TUI_WARN}[아무 키나 누르면 lgms 로 돌아갑니다...]${_TUI_RST}"
+    IFS= read -rsn1 _ </dev/tty 2>/dev/null
+}
+
+_lg_leave_tui() {
+    tput cnorm 2>/dev/null
+    stty echo 2>/dev/null
+    printf '\033[2J\033[H'
+}
+
+_lg_enter_tui() {
+    tput civis 2>/dev/null
+    printf '\033[2J\033[H'
+    _LG_DIRTY=1
+}
+
+_lg_detect_env() {
+    _tui_theme_init
+    _LG_ENC="utf8"
+    _LG_HOST=$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo "host")
+    _LG_OS="Linux"
+    if [ -f /etc/os-release ]; then
+        _LG_OS=$(awk -F= '/^PRETTY_NAME=/{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null)
+    elif [ -f /etc/redhat-release ]; then
+        _LG_OS=$(head -n 1 /etc/redhat-release 2>/dev/null)
+    elif [ -f /etc/debian_version ]; then
+        _LG_OS="Debian $(cat /etc/debian_version 2>/dev/null)"
+    fi
+    [ -z "$_LG_OS" ] && _LG_OS=$(uname -s 2>/dev/null || echo "Linux")
+
+    _LG_INIT="sysv"
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        _LG_INIT="systemd"
+    fi
+
+    _LG_HAS_JCTL=0; [ "$_LG_INIT" = "systemd" ] && command -v journalctl >/dev/null 2>&1 && _LG_HAS_JCTL=1
+    _LG_HAS_LSOF=0; command -v lsof >/dev/null 2>&1 && _LG_HAS_LSOF=1
+    _LG_HAS_SS=0; type -P ss >/dev/null 2>&1 && _LG_HAS_SS=1
+    _LG_HAS_NETSTAT=0; command -v netstat >/dev/null 2>&1 && _LG_HAS_NETSTAT=1
+    _LG_HAS_F2B=0; command -v fail2ban-client >/dev/null 2>&1 && _LG_HAS_F2B=1
+    _LG_HAS_IPT=0; command -v iptables >/dev/null 2>&1 && _LG_HAS_IPT=1
+    _LG_HAS_DW=0; [ -x /script/daemonwatch ] && _LG_HAS_DW=1
+    _LG_HAS_BAN=0; [ -d /ban ] && _LG_HAS_BAN=1
+    _LG_HAS_SET410=0; [ -x /script/set410 ] && _LG_HAS_SET410=1
+
+    _LG_CORES=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
+    case "$_LG_CORES" in ''|*[!0-9]*|0) _LG_CORES=1 ;; esac
+
+    _LG_MY_IP=""
+    if [ -n "${SSH_CLIENT:-}" ]; then
+        _LG_MY_IP="${SSH_CLIENT%% *}"
+    else
+        _LG_MY_IP=$(who am i 2>/dev/null | sed -n 's/.*(\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)).*/\1/p' | head -n 1)
+    fi
+    _LG_GW=""
+    if command -v ip >/dev/null 2>&1; then
+        _LG_GW=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+    elif command -v route >/dev/null 2>&1; then
+        _LG_GW=$(route -n 2>/dev/null | awk '$1=="0.0.0.0"{print $2; exit}')
+    fi
+
+    local _loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
+    case "$_loc" in
+        *[Ee][Uu][Cc]*[Kk][Rr]*|*[Kk][Oo]_[Kk][Rr]|ko)
+            command -v iconv >/dev/null 2>&1 && _LG_ENC="euckr" ;;
+    esac
+    [ "${GOTERM_ENC:-}" = "euckr" ] && _LG_ENC="euckr"
+}
+
+_lg_load_summary() {
+    _LG_LOAD=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo "0")
+    _LG_DISK_MAX=$(df -P -k 2>/dev/null | awk 'NR>1 && $1 ~ /^\// {gsub(/%/,"",$5); if($5+0>m) m=$5+0} END{print m+0}')
+    _LG_INODE_MAX=$(df -P -i 2>/dev/null | awk 'NR>1 && $1 ~ /^\// {gsub(/%/,"",$5); if($5+0>m) m=$5+0} END{print m+0}')
+    case "$_LG_DISK_MAX" in ''|*[!0-9]*) _LG_DISK_MAX=0 ;; esac
+    case "$_LG_INODE_MAX" in ''|*[!0-9]*) _LG_INODE_MAX=0 ;; esac
+
+    _LG_FAIL_SVC=0
+    if [ "$_LG_INIT" = "systemd" ]; then
+        _LG_FAIL_SVC=$(systemctl list-units --type=service --state=failed --no-legend 2>/dev/null | wc -l | tr -d ' \r\n')
+        case "$_LG_FAIL_SVC" in ''|*[!0-9]*) _LG_FAIL_SVC=0 ;; esac
+    fi
+
+    _LG_OOM_CNT=0
+    if command -v dmesg >/dev/null 2>&1; then
+        _LG_OOM_CNT=$(dmesg 2>/dev/null | grep -ciE 'out of memory|killed process|oom-killer|remounted read-only|i/o error' 2>/dev/null || true)
+        case "$_LG_OOM_CNT" in ''|*[!0-9]*) _LG_OOM_CNT=0 ;; esac
+    fi
+
+    _LG_HEALTH="OK"
+    local _ld_int="${_LG_LOAD%%.*}"
+    case "$_ld_int" in ''|*[!0-9]*) _ld_int=0 ;; esac
+    if [ "$_LG_DISK_MAX" -ge 90 ] || [ "$_LG_INODE_MAX" -ge 90 ] || [ "$_LG_OOM_CNT" -gt 0 ] || [ "$_LG_FAIL_SVC" -gt 0 ] || [ "$_ld_int" -ge $((_LG_CORES * 2 + 1)) ]; then
+        _LG_HEALTH="CRIT"
+    elif [ "$_LG_DISK_MAX" -ge 80 ] || [ "$_LG_INODE_MAX" -ge 80 ] || [ "$_ld_int" -ge "$_LG_CORES" ]; then
+        _LG_HEALTH="WARN"
+    fi
+}
+
+_lg_human_kb() {
+    local _kb="${1:-0}"
+    case "$_kb" in ''|*[!0-9]*) printf '%s' "0K"; return ;; esac
+    if [ "$_kb" -ge 1048576 ]; then
+        awk -v k="$_kb" 'BEGIN{printf "%.1fG", k/1048576}'
+    elif [ "$_kb" -ge 1024 ]; then
+        awk -v k="$_kb" 'BEGIN{printf "%.1fM", k/1024}'
+    else
+        printf '%sK' "$_kb"
+    fi
+}
+
+_lg_is_safe_ip() {
+    local _ip="$1"
+    [ -z "$_ip" ] && return 1
+    case "$_ip" in
+        127.*|0.0.0.0|::1|localhost) return 0 ;;
+    esac
+    if [ -n "$_LG_MY_IP" ] && [ "$_ip" = "$_LG_MY_IP" ]; then
+        return 0
+    fi
+    if [ -n "$_LG_GW" ] && [ "$_ip" = "$_LG_GW" ]; then
+        return 0
+    fi
+    if [ -s /tmp/go_exceptips_grep.txt ]; then
+        if printf '%s\n' "$_ip" | grep -Fqf /tmp/go_exceptips_grep.txt 2>/dev/null; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+_lg_add_row() {
+    _LG_IDS[$_LG_TOTAL]="$1"
+    _LG_NAMES[$_LG_TOTAL]="$2"
+    _LG_STATE[$_LG_TOTAL]="$3"
+    _LG_COL2[$_LG_TOTAL]="$4"
+    _LG_COL3[$_LG_TOTAL]="$5"
+    _LG_META[$_LG_TOTAL]="$6"
+    _LG_TOTAL=$((_LG_TOTAL + 1))
+}
+
+_lg_sort_by_sev() {
+    # Sort current _LG_* rows by severity: crit -> warn -> ok/info
+    local _n="$_LG_TOTAL" _i _st
+    local _s_id=() _s_nm=() _s_st=() _s_c2=() _s_c3=() _s_mt=() _k=0 _pass
+    for _pass in crit warn ok info; do
+        _i=0
+        while [ "$_i" -lt "$_n" ]; do
+            _st="${_LG_STATE[$_i]}"
+            if [ "$_pass" = "info" ]; then
+                case "$_st" in
+                    crit|warn|ok) ;;
+                    *)
+                        _s_id[$_k]="${_LG_IDS[$_i]}"; _s_nm[$_k]="${_LG_NAMES[$_i]}"; _s_st[$_k]="$_st"
+                        _s_c2[$_k]="${_LG_COL2[$_i]}"; _s_c3[$_k]="${_LG_COL3[$_i]}"; _s_mt[$_k]="${_LG_META[$_i]}"
+                        _k=$((_k + 1))
+                        ;;
+                esac
+            elif [ "$_st" = "$_pass" ]; then
+                _s_id[$_k]="${_LG_IDS[$_i]}"; _s_nm[$_k]="${_LG_NAMES[$_i]}"; _s_st[$_k]="$_st"
+                _s_c2[$_k]="${_LG_COL2[$_i]}"; _s_c3[$_k]="${_LG_COL3[$_i]}"; _s_mt[$_k]="${_LG_META[$_i]}"
+                _k=$((_k + 1))
+            fi
+            _i=$((_i + 1))
+        done
+    done
+    _i=0
+    while [ "$_i" -lt "$_k" ]; do
+        _LG_IDS[$_i]="${_s_id[$_i]}"; _LG_NAMES[$_i]="${_s_nm[$_i]}"; _LG_STATE[$_i]="${_s_st[$_i]}"
+        _LG_COL2[$_i]="${_s_c2[$_i]}"; _LG_COL3[$_i]="${_s_c3[$_i]}"; _LG_META[$_i]="${_s_mt[$_i]}"
+        _i=$((_i + 1))
+    done
+    _LG_TOTAL="$_k"
+}
+
+_lg_load_tab() {
+    _LG_IDS=()
+    _LG_NAMES=()
+    _LG_STATE=()
+    _LG_COL2=()
+    _LG_COL3=()
+    _LG_META=()
+    _LG_TOTAL=0
+
+    local _f _sz _kb _mt _st _cnt _line _f1 _f2 _f3 _f4 _pid _comm _usr _addr _raddr _port _proto _ip _cnt2 _seen _list _detail
+
+    case "$_LG_TAB" in
+        1) # SysLogs: Journalctl + /var/log + Recent 60m
+            if [ "$_LG_HAS_JCTL" = "1" ]; then
+                _lg_add_row "j:all"    "[JOURNAL] 시스템 저널 최근 1000줄" "info" "journalctl" "Enter:조회 f:실시간 e:에러 u:유닛 b:부팅" "journal|all"
+                _lg_add_row "j:err"    "[JOURNAL] 경고/에러 이상 (-p warning)" "warn" "journalctl" "최근 경고/오류/치명 이벤트 역순 조회" "journal|err"
+                _lg_add_row "j:kern"   "[JOURNAL] 커널 저널 (-k)" "info" "journalctl" "커널/하드웨어/네트워크 드라이버 이벤트" "journal|kern"
+                _lg_add_row "j:reason" "[JOURNAL] 오류+원인 카탈로그 (-rx)" "info" "journalctl" "문제 발생 구간과 설명 메타데이터 함께 조회" "journal|reason"
+            fi
+            _lg_add_row "dmesg:all" "[DMESG] 커널 링버퍼 메시지" "info" "kernel" "부팅·OOM·디스크·NIC 커널 메시지 확인" "dmesg|all"
+
+            _seen="|"
+            for _f in \
+                /var/log/messages /var/log/syslog /var/log/secure /var/log/auth.log \
+                /var/log/cron /var/log/maillog /var/log/mail.log /var/log/xferlog \
+                /var/log/vsftpd.log /var/log/fail2ban.log /var/log/daemon.log /var/log/kern.log \
+                /var/log/httpd/error_log /var/log/httpd/access_log \
+                /var/log/apache2/error.log /var/log/apache2/access.log \
+                /var/log/nginx/error.log /var/log/nginx/access.log \
+                /var/log/mariadb/mariadb.log /var/log/mysqld.log /var/log/mysql/error.log \
+                /var/log/audit/audit.log /var/log/dmesg; do
+                [ -f "$_f" ] || continue
+                case "$_seen" in *"|${_f}|"*) continue ;; esac
+                _seen="${_seen}${_f}|"
+                _sz=$(wc -c <"$_f" 2>/dev/null | tr -d ' \r\n')
+                case "$_sz" in ''|*[!0-9]*) _sz=0 ;; esac
+                _kb=$(( (_sz + 1023) / 1024 ))
+                _mt=$(date -r "$_f" "+%m-%d %H:%M" 2>/dev/null || echo "-")
+                _st="ok"
+                [ "$_kb" -ge 102400 ] && _st="warn"
+                [ "$_kb" -ge 524288 ] && _st="crit"
+                _lg_add_row "file:${_f}" "$_f" "$_st" "$(_lg_human_kb "$_kb")" "수정:${_mt}  (Enter:역순 f:실시간 e:에러 v:vi2)" "file|${_f}"
+            done
+
+            # 최근 60분 내 수정된 /var/log 추가 파일
+            if [ -d /var/log ]; then
+                while IFS= read -r _f; do
+                    [ -f "$_f" ] || continue
+                    case "$_seen" in *"|${_f}|"*) continue ;; esac
+                    case "$_f" in *.gz|*.bz2|*.xz|*.zst|*.bin|*.db|*/wtmp|*/btmp|*/lastlog) continue ;; esac
+                    _seen="${_seen}${_f}|"
+                    _sz=$(wc -c <"$_f" 2>/dev/null | tr -d ' \r\n')
+                    case "$_sz" in ''|*[!0-9]*) _sz=0 ;; esac
+                    _kb=$(( (_sz + 1023) / 1024 ))
+                    _mt=$(date -r "$_f" "+%m-%d %H:%M" 2>/dev/null || echo "-")
+                    _lg_add_row "file:${_f}" "[60m] ${_f}" "info" "$(_lg_human_kb "$_kb")" "최근 60분 갱신 (${_mt})" "file|${_f}"
+                    [ "$_LG_TOTAL" -ge 65 ] && break
+                done < <(find /var/log -maxdepth 2 -type f -mmin -60 2>/dev/null | sort | head -n 30)
+            fi
+            ;;
+
+        2) # OpenFiles: LISTEN / ESTAB / DELETED / FD-TOP / DIR
+            case "${_LG_OF_MODE:-listen}" in
+                listen)
+                    if [ "$_LG_HAS_SS" = "1" ]; then
+                        while IFS='|' read -r _proto _addr _pid _comm; do
+                            [ -z "$_addr" ] && continue
+                            _st="ok"
+                            case "$_addr" in 0.0.0.0:*|*:*) _st="info" ;; esac
+                            _lg_add_row "sock:${_pid}:${_addr}" "${_proto}  ${_addr}" "$_st" "PID:${_pid:--}" "PROC:${_comm:--}  (Enter:상세 K:종료)" "pid|${_pid}|${_comm}|${_addr}"
+                            [ "$_LG_TOTAL" -ge 80 ] && break
+                        done < <(command ss -tulnp 2>/dev/null | awk 'NR>1 {
+                            proto=$1; locala=$5; proc=$7;
+                            pid="-"; comm="-";
+                            if (match(proc, /pid=[0-9]+/)) pid=substr(proc, RSTART+4, RLENGTH-4);
+                            if (match(proc, /"[^"]+"/)) comm=substr(proc, RSTART+1, RLENGTH-2);
+                            print proto "|" locala "|" pid "|" comm
+                        }')
+                    elif [ "$_LG_HAS_NETSTAT" = "1" ]; then
+                        while IFS='|' read -r _proto _addr _pid _comm; do
+                            [ -z "$_addr" ] && continue
+                            _lg_add_row "sock:${_pid}:${_addr}" "${_proto}  ${_addr}" "info" "PID:${_pid:--}" "PROC:${_comm:--}  (Enter:상세 K:종료)" "pid|${_pid}|${_comm}|${_addr}"
+                            [ "$_LG_TOTAL" -ge 80 ] && break
+                        done < <(netstat -tulnp 2>/dev/null | awk 'NR>2 {
+                            proto=$1; locala=$4; p=$NF;
+                            if (p ~ /^[0-9]+\//) { split(p, a, "/"); pid=a[1]; comm=a[2] }
+                            else { pid="-"; comm=p }
+                            print proto "|" locala "|" pid "|" comm
+                        }')
+                    elif [ "$_LG_HAS_LSOF" = "1" ]; then
+                        while IFS='|' read -r _comm _pid _usr _addr; do
+                            [ -z "$_pid" ] && continue
+                            _lg_add_row "sock:${_pid}:${_addr}" "${_comm} (${_usr})" "info" "PID:${_pid}" "${_addr}" "pid|${_pid}|${_comm}|${_addr}"
+                            [ "$_LG_TOTAL" -ge 80 ] && break
+                        done < <(lsof -nP -i 2>/dev/null | grep -i LISTEN | awk '{print $1 "|" $2 "|" $3 "|" $9}')
+                    fi
+                    ;;
+
+                estab)
+                    if [ "$_LG_HAS_SS" = "1" ]; then
+                        while IFS='|' read -r _addr _raddr _pid _comm; do
+                            [ -z "$_raddr" ] && continue
+                            _ip="${_raddr%:*}"; _ip="${_ip#\[}"; _ip="${_ip%\]}"; _ip="${_ip#::ffff:}"
+                            _lg_add_row "est:${_pid}:${_raddr}" "${_raddr} -> ${_addr}" "ok" "PID:${_pid:--}" "PROC:${_comm:--}  (B:IP차단 Enter:상세)" "est|${_pid}|${_ip}|${_comm}"
+                            [ "$_LG_TOTAL" -ge 80 ] && break
+                        done < <(command ss -tnp 2>/dev/null | awk '$1=="ESTAB" {
+                            locala=$4; rema=$5; proc=$6;
+                            pid="-"; comm="-";
+                            if (match(proc, /pid=[0-9]+/)) pid=substr(proc, RSTART+4, RLENGTH-4);
+                            if (match(proc, /"[^"]+"/)) comm=substr(proc, RSTART+1, RLENGTH-2);
+                            print locala "|" rema "|" pid "|" comm
+                        }')
+                    elif [ "$_LG_HAS_NETSTAT" = "1" ]; then
+                        while IFS='|' read -r _addr _raddr _pid _comm; do
+                            [ -z "$_raddr" ] && continue
+                            _ip="${_raddr%:*}"; _ip="${_ip#::ffff:}"
+                            _lg_add_row "est:${_pid}:${_raddr}" "${_raddr} -> ${_addr}" "ok" "PID:${_pid:--}" "PROC:${_comm:--}  (B:IP차단 Enter:상세)" "est|${_pid}|${_ip}|${_comm}"
+                            [ "$_LG_TOTAL" -ge 80 ] && break
+                        done < <(netstat -antp 2>/dev/null | awk '$6=="ESTABLISHED" {
+                            locala=$4; rema=$5; p=$7;
+                            if (p ~ /^[0-9]+\//) { split(p, a, "/"); pid=a[1]; comm=a[2] }
+                            else { pid="-"; comm=p }
+                            print locala "|" rema "|" pid "|" comm
+                        }')
+                    fi
+                    ;;
+
+                deleted)
+                    if [ "$_LG_HAS_LSOF" = "1" ]; then
+                        while IFS='|' read -r _comm _pid _usr _sz _f; do
+                            [ -z "$_pid" ] && continue
+                            _kb=0
+                            case "$_sz" in ''|*[!0-9]*) _kb=0 ;; *) _kb=$(( (_sz + 1023) / 1024 )) ;; esac
+                            _st="warn"
+                            [ "$_kb" -ge 102400 ] && _st="crit"
+                            _lg_add_row "del:${_pid}:${_f}" "${_comm} (PID:${_pid}/${_usr})" "$_st" "$(_lg_human_kb "$_kb")" "${_f}" "pid|${_pid}|${_comm}|${_f}"
+                            [ "$_LG_TOTAL" -ge 60 ] && break
+                        done < <(lsof -nP +L1 2>/dev/null | awk 'NR>1 && $0 ~ /\(deleted\)/ {
+                            sz=$7; path=$9; for(i=10;i<=NF;i++) path=path " " $i;
+                            print $1 "|" $2 "|" $3 "|" sz "|" path
+                        }')
+                    else
+                        # lsof 미설치 구서버 폴백: /proc/[0-9]*/fd 직접 스캔
+                        local _pdir _fd _tgt
+                        for _pdir in /proc/[0-9]*; do
+                            [ -d "$_pdir/fd" ] || continue
+                            _pid="${_pdir##*/}"
+                            _comm=$(cat "$_pdir/comm" 2>/dev/null || awk '{print $1}' "$_pdir/cmdline" 2>/dev/null | tr '\0' ' ')
+                            for _fd in "$_pdir"/fd/*; do
+                                [ -L "$_fd" ] || continue
+                                _tgt=$(readlink "$_fd" 2>/dev/null || true)
+                                case "$_tgt" in
+                                    *" (deleted)")
+                                        _lg_add_row "del:${_pid}:${_tgt}" "${_comm:-proc} (PID:${_pid})" "warn" "DELETED" "$_tgt" "pid|${_pid}|${_comm}|${_tgt}"
+                                        [ "$_LG_TOTAL" -ge 60 ] && break 2
+                                        ;;
+                                esac
+                            done
+                        done
+                    fi
+                    if [ "$_LG_TOTAL" -eq 0 ]; then
+                        _lg_add_row "del:none" "(deleted) 유령 파일 점유 없음" "ok" "CLEAN" "삭제된 뒤 용량을 점유 중인 열린 파일이 없습니다" "info|clean"
+                    fi
+                    ;;
+
+                fdtop)
+                    local _pdir _fdc
+                    while IFS='|' read -r _fdc _pid _comm _usr; do
+                        [ -z "$_pid" ] && continue
+                        _st="ok"
+                        [ "$_fdc" -ge 500 ] && _st="warn"
+                        [ "$_fdc" -ge 2000 ] && _st="crit"
+                        _lg_add_row "fd:${_pid}" "${_comm} (PID:${_pid})" "$_st" "FD:${_fdc}" "USER:${_usr}  (Enter:상세 K:종료)" "pid|${_pid}|${_comm}|FD:${_fdc}"
+                    done < <(
+                        for _pdir in /proc/[0-9]*; do
+                            [ -d "$_pdir/fd" ] || continue
+                            _pid="${_pdir##*/}"
+                            _fdc=$(ls -1 "$_pdir/fd" 2>/dev/null | wc -l | tr -d ' \r\n')
+                            case "$_fdc" in ''|*[!0-9]*) continue ;; esac
+                            _comm=$(cat "$_pdir/comm" 2>/dev/null | tr -d '\r\n')
+                            [ -z "$_comm" ] && _comm=$(ps -p "$_pid" -o comm= 2>/dev/null | tr -d ' \r\n')
+                            _usr=$(ps -p "$_pid" -o user= 2>/dev/null | tr -d ' \r\n')
+                            printf '%s|%s|%s|%s\n' "$_fdc" "$_pid" "${_comm:--}" "${_usr:--}"
+                        done | sort -t'|' -k1,1nr | head -n 30
+                    )
+                    ;;
+
+                dir)
+                    local _d="${_LG_OF_DIR:-/etc}"
+                    if [ "$_LG_HAS_LSOF" = "1" ]; then
+                        while IFS='|' read -r _comm _pid _usr _f; do
+                            [ -z "$_pid" ] && continue
+                            _lg_add_row "dir:${_pid}:${_f}" "${_comm} (PID:${_pid}/${_usr})" "info" "${_d}" "${_f}" "pid|${_pid}|${_comm}|${_f}"
+                            [ "$_LG_TOTAL" -ge 60 ] && break
+                        done < <(lsof -nP +D "$_d" 2>/dev/null | awk 'NR>1 {path=$9; for(i=10;i<=NF;i++) path=path " " $i; print $1 "|" $2 "|" $3 "|" path}' | head -n 60)
+                    else
+                        local _pdir _fd _tgt
+                        for _pdir in /proc/[0-9]*; do
+                            [ -d "$_pdir/fd" ] || continue
+                            _pid="${_pdir##*/}"
+                            _comm=$(cat "$_pdir/comm" 2>/dev/null)
+                            for _fd in "$_pdir"/fd/*; do
+                                [ -L "$_fd" ] || continue
+                                _tgt=$(readlink "$_fd" 2>/dev/null || true)
+                                case "$_tgt" in
+                                    "${_d}"*)
+                                        _lg_add_row "dir:${_pid}:${_tgt}" "${_comm:-proc} (PID:${_pid})" "info" "${_d}" "$_tgt" "pid|${_pid}|${_comm}|${_tgt}"
+                                        [ "$_LG_TOTAL" -ge 60 ] && break 2
+                                        ;;
+                                esac
+                            done
+                        done
+                    fi
+                    if [ "$_LG_TOTAL" -eq 0 ]; then
+                        _lg_add_row "dir:none" "${_d} 점유 프로세스 없음" "ok" "0건" "[d] 키로 다른 디렉터리 선택 가능" "info|dir_empty"
+                    fi
+                    ;;
+            esac
+            ;;
+
+        3) # HackAudit: Fast IoC Security Scan (1~2s)
+            # 1) SSH / Auth Brute-force Top IP
+            local _authf="" _bf_top="" _bf_cnt=0 _bf_ip=""
+            for _f in /var/log/secure /var/log/auth.log; do
+                [ -r "$_f" ] && { _authf="$_f"; break; }
+            done
+            if [ -n "$_authf" ]; then
+                _bf_top=$(tail -n 4000 "$_authf" 2>/dev/null | grep -iE 'failed password|invalid user|authentication failure' | awk '{
+                    for(i=1;i<=NF;i++) {
+                        s=$i; gsub(/^.*=/,"",s); gsub(/[^0-9.]/,"",s);
+                        if (s ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { c[s]++; break }
+                    }
+                } END { for(k in c) print c[k], k }' | sort -nr | head -n 5)
+                _bf_cnt=$(printf '%s\n' "$_bf_top" | awk 'NR==1{print $1+0}')
+                _bf_ip=$(printf '%s\n' "$_bf_top" | awk 'NR==1{print $2}')
+                case "$_bf_cnt" in ''|*[!0-9]*) _bf_cnt=0 ;; esac
+                _st="ok"
+                [ "$_bf_cnt" -ge 30 ] && _st="warn"
+                [ "$_bf_cnt" -ge 150 ] && _st="crit"
+                _detail=$(printf '%s\n' "$_bf_top" | awk 'NR<=3 && NF>=2 {printf "%s(%s) ", $2, $1}')
+                _lg_add_row "hk:brute" "[브루트포스] SSH/인증 실패 상위 IP" "$_st" "Top:${_bf_cnt}회" "${_detail:-최근 실패 없음}  (${_authf})" "hack|brute|${_bf_ip}|${_authf}"
+            else
+                _lg_add_row "hk:brute" "[브루트포스] 인증 로그(secure/auth)" "info" "로그없음" "journalctl 또는 /var/log 확인 필요" "hack|brute||"
+            fi
+
+            # 2) Current Logins & Recent Root Access
+            local _wcnt _who_ips
+            _wcnt=$(who 2>/dev/null | wc -l | tr -d ' \r\n')
+            _who_ips=$(who 2>/dev/null | awk '{print $1 "@" $5}' | tr -d '()' | tr '\n' ' ')
+            _lg_add_row "hk:login" "[접속세션] 현재 로그인 사용자 (w/last)" "ok" "활성:${_wcnt:-0}명" "${_who_ips:-없음}" "hack|login||"
+
+            # 3) /tmp, /dev/shm, /var/tmp suspicious files
+            local _tmp_hits
+            _tmp_hits=$(find /tmp /var/tmp /dev/shm -maxdepth 2 -type f \( -perm -0100 -o -name '*.pl' -o -name '*.c' -o -name '*.so' -o -name '*.php' -o -name '*.py' -o -name '.*' \) 2>/dev/null | grep -vE '^/tmp/(\.go_|go_|nms_|lms_|dkms_|pxms_|backup_tui|sess_)' | head -n 20)
+            _cnt=$(printf '%s\n' "$_tmp_hits" | grep -c '^/' 2>/dev/null || true)
+            case "$_cnt" in ''|*[!0-9]*) _cnt=0 ;; esac
+            _st="ok"; [ "$_cnt" -gt 0 ] && _st="warn"; [ "$_cnt" -ge 5 ] && _st="crit"
+            _detail=$(printf '%s\n' "$_tmp_hits" | head -n 3 | tr '\n' ' ')
+            _lg_add_row "hk:tmp" "[은닉파일] /tmp·/dev/shm 실행/의심파일" "$_st" "탐지:${_cnt}건" "${_detail:-이상 없음}" "hack|tmp||"
+
+            # 4) (deleted) Executable Running Processes (Fileless Malware IoC)
+            local _del_exe="" _pdir _exe
+            for _pdir in /proc/[0-9]*; do
+                [ -L "$_pdir/exe" ] || continue
+                _exe=$(readlink "$_pdir/exe" 2>/dev/null || true)
+                case "$_exe" in
+                    *" (deleted)")
+                        _pid="${_pdir##*/}"
+                        _comm=$(cat "$_pdir/comm" 2>/dev/null)
+                        _del_exe="${_del_exe}${_pid}(${_comm}):${_exe} "
+                        ;;
+                esac
+            done
+            _cnt=0
+            [ -n "$_del_exe" ] && _cnt=$(printf '%s\n' "$_del_exe" | awk '{print NF}')
+            _st="ok"; [ "$_cnt" -gt 0 ] && _st="warn"
+            case "$_del_exe" in */tmp/*|*/dev/shm/*|*/var/tmp/*) _st="crit" ;; esac
+            _lg_add_row "hk:delexe" "[파일리스] (deleted) 실행중 프로세스" "$_st" "탐지:${_cnt}건" "${_del_exe:-이상 없음 (패키지 업뎃 직후 정상일 수 있음)}" "hack|delexe||"
+
+            # 5) Suspicious Processes (reverse shell / miner / /tmp exec)
+            local _sus_ps
+            _sus_ps=$(ps -ef 2>/dev/null | grep -iE '(/tmp/|/dev/shm/|/var/tmp/|xmrig|kdevtmpfsi|kinsing|minerd|nc -e|bash -i|perl -e.*socket|python.*socket|curl.*\|.*sh|wget.*\|.*sh)' | grep -vE 'grep|go\.sh|gosh|lgms' | head -n 10)
+            _cnt=$(printf '%s\n' "$_sus_ps" | grep -c '[0-9]' 2>/dev/null || true)
+            case "$_cnt" in ''|*[!0-9]*) _cnt=0 ;; esac
+            _st="ok"; [ "$_cnt" -gt 0 ] && _st="crit"
+            _detail=$(printf '%s\n' "$_sus_ps" | awk 'NR<=2{printf "PID%s:%s ", $2, $8}')
+            _lg_add_row "hk:susps" "[의심프로세스] 역접속·채굴·임시경로 실행" "$_st" "탐지:${_cnt}건" "${_detail:-이상 없음}" "hack|susps||"
+
+            # 6) Non-root UID 0 accounts & recent passwd/shadow/ssh key changes
+            local _uid0 _acct_chg
+            _uid0=$(awk -F: '$3==0 && $1!="root" {printf "%s ", $1}' /etc/passwd 2>/dev/null)
+            _acct_chg=$(find /etc/passwd /etc/shadow /etc/sudoers /root/.ssh/authorized_keys -mtime -7 2>/dev/null | tr '\n' ' ')
+            _st="ok"
+            [ -n "$_acct_chg" ] && _st="warn"
+            [ -n "$_uid0" ] && _st="crit"
+            _lg_add_row "hk:uid0" "[계정변조] UID=0 비정상계정 & 최근7일 인증변경" "$_st" "UID0:${_uid0:-없음}" "최근7일변경: ${_acct_chg:-없음}" "hack|uid0||"
+
+            # 7) Cron & At Persistence Check
+            local _cron_sus _at_cnt
+            _cron_sus=$(grep -rniE '(curl|wget|base64|/tmp/|/dev/shm/|nc |bash -i|perl -e|python -c)' /etc/crontab /etc/cron.d /var/spool/cron 2>/dev/null | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' | head -n 10)
+            _cnt=$(printf '%s\n' "$_cron_sus" | grep -c ':' 2>/dev/null || true)
+            case "$_cnt" in ''|*[!0-9]*) _cnt=0 ;; esac
+            _at_cnt=0; command -v atq >/dev/null 2>&1 && _at_cnt=$(atq 2>/dev/null | wc -l | tr -d ' \r\n')
+            _st="ok"; [ "$_cnt" -gt 0 ] && _st="warn"
+            _lg_add_row "hk:cron" "[지속성] Cron/At 의심 예약명령 점검" "$_st" "의심:${_cnt} At:${_at_cnt:-0}" "$(printf '%s\n' "$_cron_sus" | head -n 1 | cut -c1-60)" "hack|cron||"
+
+            # 8) Unusual External Listening Ports
+            local _uports=""
+            if [ "$_LG_HAS_SS" = "1" ]; then
+                _uports=$(command ss -tlnp 2>/dev/null | awk 'NR>1 && ($4 ~ /^0\.0\.0\.0:/ || $4 ~ /^\*:/ || $4 ~ /^\[::\]:/) {
+                    p=$4; sub(/.*:/,"",p);
+                    if (p !~ /^(21|22|25|53|80|110|111|143|443|465|587|993|995|3306|5432|6379|8006|8080|8443|9000)$/) print p
+                }' | sort -nu | tr '\n' ',' | sed 's/,$//')
+            elif [ "$_LG_HAS_NETSTAT" = "1" ]; then
+                _uports=$(netstat -tlnp 2>/dev/null | awk 'NR>2 && ($4 ~ /^0\.0\.0\.0:/ || $4 ~ /^:::/ ) {
+                    p=$4; sub(/.*:/,"",p);
+                    if (p !~ /^(21|22|25|53|80|110|111|143|443|465|587|993|995|3306|5432|6379|8006|8080|8443|9000)$/) print p
+                }' | sort -nu | tr '\n' ',' | sed 's/,$//')
+            fi
+            _st="ok"; [ -n "$_uports" ] && _st="warn"
+            _lg_add_row "hk:ports" "[비표준포트] 외부(0.0.0.0) 개방 비표준 포트" "$_st" "${_uports:-정상(표준만)}" "Enter 로 담당 PID/프로세스 상세 확인" "hack|ports||"
+
+            # 9) Suspicious Outbound Connections
+            local _out_sus=""
+            if [ "$_LG_HAS_SS" = "1" ]; then
+                _out_sus=$(command ss -tnp 2>/dev/null | awk '$1=="ESTAB" && $5 ~ /:(4444|5555|6666|6667|14444|3333|1337|31337)$/ {print $5, $6}' | head -n 5)
+            elif [ "$_LG_HAS_NETSTAT" = "1" ]; then
+                _out_sus=$(netstat -antp 2>/dev/null | awk '$6=="ESTABLISHED" && $5 ~ /:(4444|5555|6666|6667|14444|3333|1337|31337)$/ {print $5, $7}' | head -n 5)
+            fi
+            _st="ok"; [ -n "$_out_sus" ] && _st="crit"
+            _lg_add_row "hk:out" "[아웃바운드] 대표 C2/IRC/채굴 포트 연결" "$_st" "$([ -n "$_out_sus" ] && echo "위험감지" || echo "정상")" "${_out_sus:-의심 아웃바운드 없음}" "hack|out||"
+
+            # 10) Firewall & Fail2ban Guard Status
+            local _drop_c=0 _f2b_st="미설치"
+            [ "$_LG_HAS_IPT" = "1" ] && _drop_c=$(iptables -L INPUT -n 2>/dev/null | grep -c 'DROP' 2>/dev/null || true)
+            case "$_drop_c" in ''|*[!0-9]*) _drop_c=0 ;; esac
+            if [ "$_LG_HAS_F2B" = "1" ]; then
+                fail2ban-client ping >/dev/null 2>&1 && _f2b_st="ACTIVE" || _f2b_st="STOPPED"
+            fi
+            _st="ok"; [ "$_f2b_st" = "STOPPED" ] && _st="warn"
+            _lg_add_row "hk:fw" "[방어상태] iptables DROP & Fail2ban 현황" "$_st" "DROP:${_drop_c}" "Fail2ban:${_f2b_st}  (5번 탭에서 차단/해제)" "hack|fw||"
+
+            # 11) On-Demand Deep Scans (Non-blocking pointers)
+            _lg_add_row "hk:webshell" "[정밀스캔] 웹셸 · 최근 7일 변조 PHP 탐색" "info" "[W] 키 실행" "웹루트 eval/base64/shell_exec 시그니처 스캔(30초상한)" "hack|webshell||"
+            _lg_add_row "hk:suid" "[정밀스캔] SUID/SGID 및 /etc 최근3일 변조" "info" "[S] 키 실행" "권한상승 백도어·시스템 설정 변조 정밀 탐색" "hack|suid||"
+
+            # 12) Optional Hosting Guard (only if installed on this host)
+            if [ "$_LG_HAS_BAN" = "1" ] || [ "$_LG_HAS_DW" = "1" ] || [ -f /root/_ipbanlist ]; then
+                local _banc=0 _dw_st="OFF"
+                [ -d /ban ] && _banc=$(find /ban -maxdepth 2 -mtime -7 2>/dev/null | wc -l | tr -d ' \r\n')
+                [ "$_LG_HAS_DW" = "1" ] && pgrep -f daemonwatch >/dev/null 2>&1 && _dw_st="ON"
+                _st="ok"; [ "${_banc:-0}" -gt 0 ] && _st="warn"
+                _lg_add_row "hk:host" "[호스팅가드] /ban 최근7일 격리 · daemonwatch" "$_st" "격리:${_banc:-0} DW:${_dw_st}" "/ban 및 /root/_ipbanlist 최근 보안 이벤트 조회" "hack|host||"
+            fi
+            _lg_sort_by_sev
+            ;;
+
+        4) # FaultDiag: 1-Minute Fault & Bottleneck Triage
+            # 1) OOM Killer
+            local _oom_lines=""
+            if command -v dmesg >/dev/null 2>&1; then
+                _oom_lines=$(dmesg 2>/dev/null | grep -iE 'out of memory|killed process|oom-killer' | tail -n 5)
+            fi
+            _cnt=$(printf '%s\n' "$_oom_lines" | grep -ciE 'memory|killed|oom' 2>/dev/null || true)
+            case "$_cnt" in ''|*[!0-9]*) _cnt=0 ;; esac
+            _st="ok"; [ "$_cnt" -gt 0 ] && _st="crit"
+            _lg_add_row "fl:oom" "[메모리장애] OOM Killer 프로세스 강제종료" "$_st" "감지:${_cnt}건" "$(printf '%s\n' "$_oom_lines" | tail -n 1 | cut -c1-60)" "fault|oom||"
+
+            # 2) Disk I/O & Filesystem Hardware Errors
+            local _io_lines=""
+            if command -v dmesg >/dev/null 2>&1; then
+                _io_lines=$(dmesg 2>/dev/null | grep -iE 'i/o error|buffer i/o|ext[234]-fs error|xfs.*error|blk_update_request|ata[0-9].*error' | tail -n 5)
+            fi
+            _cnt=$(printf '%s\n' "$_io_lines" | grep -ciE 'error|blk_' 2>/dev/null || true)
+            case "$_cnt" in ''|*[!0-9]*) _cnt=0 ;; esac
+            _st="ok"; [ "$_cnt" -gt 0 ] && _st="crit"
+            _lg_add_row "fl:io" "[디스크I/O] 커널 디스크/파일시스템 에러" "$_st" "감지:${_cnt}건" "$(printf '%s\n' "$_io_lines" | tail -n 1 | cut -c1-60)" "fault|io||"
+
+            # 3) Read-Only Mounted Filesystems
+            local _ro_fs=""
+            _ro_fs=$(awk '$1 ~ /^\/dev\// && $4 ~ /(^|,)ro(,|$)/ {print $2 "(" $1 ")"}' /proc/mounts 2>/dev/null | tr '\n' ' ')
+            _st="ok"; [ -n "$_ro_fs" ] && _st="crit"
+            _lg_add_row "fl:rofs" "[파일시스템] Read-Only 강등 마운트 점검" "$_st" "$([ -n "$_ro_fs" ] && echo "RO발생!" || echo "정상(RW)")" "${_ro_fs:-모든 로컬 디스크 정상 RW 마운트}" "fault|rofs||"
+
+            # 4) Segfault / Soft Lockup / Kernel Trace
+            local _seg_cnt=0
+            if command -v dmesg >/dev/null 2>&1; then
+                _seg_cnt=$(dmesg 2>/dev/null | grep -ciE 'segfault at|kernel bug|call trace|soft lockup|hung_task' 2>/dev/null || true)
+                case "$_seg_cnt" in ''|*[!0-9]*) _seg_cnt=0 ;; esac
+            fi
+            _st="ok"; [ "$_seg_cnt" -gt 0 ] && _st="warn"; [ "$_seg_cnt" -ge 5 ] && _st="crit"
+            _lg_add_row "fl:seg" "[커널/크래시] Segfault · Call Trace · Hung" "$_st" "감지:${_seg_cnt}건" "Enter 로 최근 커널 크래시/세그폴트 원문 확인" "fault|seg||"
+
+            # 5) Disk Usage >= 80%
+            local _df_hi=""
+            _df_hi=$(df -P -k 2>/dev/null | awk 'NR>1 && $1 ~ /^\// {p=$5; gsub(/%/,"",p); if(p+0>=80) printf "%s(%s) ", $6, $5}')
+            _st="ok"
+            [ "$_LG_DISK_MAX" -ge 80 ] && _st="warn"
+            [ "$_LG_DISK_MAX" -ge 90 ] && _st="crit"
+            _lg_add_row "fl:disk" "[디스크용량] 파티션 사용률 점검 (최대:${_LG_DISK_MAX}%)" "$_st" "MAX:${_LG_DISK_MAX}%" "${_df_hi:-전 파티션 80% 미만 정상}" "fault|disk||"
+
+            # 6) Inode Usage >= 80%
+            local _in_hi=""
+            _in_hi=$(df -P -i 2>/dev/null | awk 'NR>1 && $1 ~ /^\// {p=$5; gsub(/%/,"",p); if(p+0>=80) printf "%s(%s) ", $6, $5}')
+            _st="ok"
+            [ "$_LG_INODE_MAX" -ge 80 ] && _st="warn"
+            [ "$_LG_INODE_MAX" -ge 90 ] && _st="crit"
+            _lg_add_row "fl:inode" "[Inode고갈] 파티션 Inode 사용률 (최대:${_LG_INODE_MAX}%)" "$_st" "MAX:${_LG_INODE_MAX}%" "${_in_hi:-전 파티션 Inode 여유 정상}" "fault|inode||"
+
+            # 7) (deleted) Open Files Disk Leak
+            local _del_cnt=0
+            if [ "$_LG_HAS_LSOF" = "1" ]; then
+                _del_cnt=$(lsof -nP +L1 2>/dev/null | grep -c '(deleted)' 2>/dev/null || true)
+            fi
+            case "$_del_cnt" in ''|*[!0-9]*) _del_cnt=0 ;; esac
+            _st="ok"; [ "$_del_cnt" -ge 10 ] && _st="warn"; [ "$_del_cnt" -ge 50 ] && _st="crit"
+            _lg_add_row "fl:del" "[용량누수] (deleted) 열린 유령 파일" "$_st" "탐지:${_del_cnt}건" "디스크 풀인데 du 와 df 다를 때 2번탭 DELETED 확인" "fault|del||"
+
+            # 8) CPU Load & Memory / Swap Pressure
+            local _mem_info _ld_int="${_LG_LOAD%%.*}"
+            case "$_ld_int" in ''|*[!0-9]*) _ld_int=0 ;; esac
+            _mem_info=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} /^MemFree:/{f=$2} /^SwapTotal:/{st=$2} /^SwapFree:/{sf=$2} END{
+                av=(a>0?a:f); mu=(t>0?(t-av)*100/t:0); su=(st>0?(st-sf)*100/st:0);
+                printf "MEM:%.0f%% SWAP:%.0f%%", mu, su
+            }' /proc/meminfo 2>/dev/null)
+            _st="ok"
+            [ "$_ld_int" -ge "$_LG_CORES" ] && _st="warn"
+            [ "$_ld_int" -ge $((_LG_CORES * 2 + 1)) ] && _st="crit"
+            _lg_add_row "fl:res" "[CPU/메모리] Load ${_LG_LOAD} (Core:${_LG_CORES}) & RAM/Swap" "$_st" "Load:${_LG_LOAD}" "${_mem_info:-확인불가}  (Enter:CPU/MEM Top10)" "fault|res||"
+
+            # 9) D-state (I/O Hung) & Zombie Processes
+            local _dcnt _zcnt
+            _dcnt=$(ps -eo stat= 2>/dev/null | grep -c '^D' 2>/dev/null || true)
+            _zcnt=$(ps -eo stat= 2>/dev/null | grep -c '^Z' 2>/dev/null || true)
+            case "$_dcnt" in ''|*[!0-9]*) _dcnt=0 ;; esac
+            case "$_zcnt" in ''|*[!0-9]*) _zcnt=0 ;; esac
+            _st="ok"
+            if [ "$_dcnt" -ge 3 ] || [ "$_zcnt" -ge 10 ]; then _st="warn"; fi
+            if [ "$_dcnt" -ge 10 ] || [ "$_zcnt" -ge 50 ]; then _st="crit"; fi
+            _lg_add_row "fl:dz" "[프로세스병목] D-state(I/O대기) & 좀비(Z)" "$_st" "D:${_dcnt} Z:${_zcnt}" "D-state 급증 시 디스크/NFS 행업 의심" "fault|dz||"
+
+            # 10) Failed Services (systemd) or Core Daemon Down
+            local _fail_names=""
+            if [ "$_LG_INIT" = "systemd" ]; then
+                _fail_names=$(systemctl list-units --type=service --state=failed --no-legend 2>/dev/null | awk '{print $1}' | head -n 5 | tr '\n' ' ')
+                _st="ok"; [ "$_LG_FAIL_SVC" -gt 0 ] && _st="crit"
+                _lg_add_row "fl:svc" "[서비스장애] systemd 실패 유닛 현황" "$_st" "실패:${_LG_FAIL_SVC}개" "${_fail_names:-실패 서비스 없음}  ([R] 재시작)" "fault|svc||"
+            else
+                _lg_add_row "fl:svc" "[서비스상태] 주요 데몬 생존 현황 (SysV)" "info" "SysVinit" "Enter 로 httpd/mysql/named/mail/sshd 상태 일괄 점검" "fault|svc||"
+            fi
+
+            # 11) Web(80/443) Spike & MySQL Active Queries
+            local _wconn=0 _wtop="" _mq_act=0
+            if [ "$_LG_HAS_SS" = "1" ]; then
+                _wconn=$(command ss -tn 2>/dev/null | awk 'NR>1 && $4 ~ /:(80|443)$/ {c++} END{print c+0}')
+            elif [ "$_LG_HAS_NETSTAT" = "1" ]; then
+                _wconn=$(netstat -ant 2>/dev/null | awk 'NR>2 && $4 ~ /:(80|443)$/ {c++} END{print c+0}')
+            fi
+            if command -v mysqladmin >/dev/null 2>&1; then
+                _mq_act=$(mysqladmin processlist 2>/dev/null | grep -vE 'Sleep|Id.*User|\+---' | grep -c '|' 2>/dev/null || true)
+                case "$_mq_act" in ''|*[!0-9]*) _mq_act=0 ;; esac
+            fi
+            _st="ok"
+            if [ "${_wconn:-0}" -ge 150 ] || [ "${_mq_act:-0}" -ge 15 ]; then _st="warn"; fi
+            if [ "${_wconn:-0}" -ge 400 ] || [ "${_mq_act:-0}" -ge 40 ]; then _st="crit"; fi
+            _lg_add_row "fl:webdb" "[웹/DB병목] 80/443 연결수 & MySQL 활성쿼리" "$_st" "Web:${_wconn} DB:${_mq_act}" "Enter 로 80/443 상위IP·웹에러·MySQL processlist 확인" "fault|webdb||"
+
+            # 12) Mail Queue Backlog
+            local _mailq_c=0
+            if [ -d /var/spool/mqueue ]; then
+                _mailq_c=$(ls -1 /var/spool/mqueue/qf* 2>/dev/null | wc -l | tr -d ' \r\n')
+            elif command -v postqueue >/dev/null 2>&1; then
+                _mailq_c=$(postqueue -p 2>/dev/null | grep -cE '^[A-F0-9]{8,}' 2>/dev/null || true)
+            fi
+            case "$_mailq_c" in ''|*[!0-9]*) _mailq_c=0 ;; esac
+            _st="ok"; [ "$_mailq_c" -ge 50 ] && _st="warn"; [ "$_mailq_c" -ge 300 ] && _st="crit"
+            _lg_add_row "fl:mailq" "[메일큐적체] 발송 대기 메일 큐 건수" "$_st" "큐:${_mailq_c}건" "큐 급증 시 스팸 발송 계정 또는 SMTP 장애 의심" "fault|mailq||"
+
+            _lg_sort_by_sev
+            ;;
+
+        5) # Ban&FW: Live Spike IPs + Fail2ban + iptables DROP + _ipbanlist
+            # 1) Live 80/443/22 Top Connecting IPs
+            if [ "$_LG_HAS_SS" = "1" ]; then
+                while IFS='|' read -r _cnt _ip _port; do
+                    [ -z "$_ip" ] && continue
+                    _st="ok"
+                    [ "$_cnt" -ge 20 ] && _st="warn"
+                    [ "$_cnt" -ge 60 ] && _st="crit"
+                    _lg_add_row "live:${_ip}:${_port}" "[LIVE] ${_ip} (:${_port})" "$_st" "연결:${_cnt}개" "실시간 접속 IP  ([b]차단 [Enter]WHOIS/상세)" "ip|${_ip}|live|${_port}"
+                done < <(command ss -tn 2>/dev/null | awk 'NR>1 && $4 ~ /:(22|80|443)$/ {
+                    p=$4; sub(/.*:/,"",p);
+                    r=$5; sub(/:[0-9]+$/,"",r); gsub(/^\[|\]$|^::ffff:/,"",r);
+                    if (r ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && r !~ /^127\./) c[r "|" p]++
+                } END { for(k in c) print c[k] "|" k }' | sort -t'|' -k1,1nr | head -n 12)
+            elif [ "$_LG_HAS_NETSTAT" = "1" ]; then
+                while IFS='|' read -r _cnt _ip _port; do
+                    [ -z "$_ip" ] && continue
+                    _st="ok"
+                    [ "$_cnt" -ge 20 ] && _st="warn"
+                    [ "$_cnt" -ge 60 ] && _st="crit"
+                    _lg_add_row "live:${_ip}:${_port}" "[LIVE] ${_ip} (:${_port})" "$_st" "연결:${_cnt}개" "실시간 접속 IP  ([b]차단 [Enter]WHOIS/상세)" "ip|${_ip}|live|${_port}"
+                done < <(netstat -ant 2>/dev/null | awk 'NR>2 && $4 ~ /:(22|80|443)$/ {
+                    p=$4; sub(/.*:/,"",p);
+                    r=$5; sub(/:[0-9]+$/,"",r); gsub(/^::ffff:/,"",r);
+                    if (r ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && r !~ /^127\./) c[r "|" p]++
+                } END { for(k in c) print c[k] "|" k }' | sort -t'|' -k1,1nr | head -n 12)
+            fi
+
+            # 2) Fail2ban active jails
+            if [ "$_LG_HAS_F2B" = "1" ]; then
+                local _jails _jl _bc
+                _jails=$(fail2ban-client status 2>/dev/null | sed -n 's/.*Jail list:[[:space:]]*//p' | tr ',' ' ')
+                for _jl in $_jails; do
+                    _bc=$(fail2ban-client status "$_jl" 2>/dev/null | awk -F: '/Currently banned/{gsub(/[^0-9]/,"",$2); print $2+0}')
+                    _st="info"; [ "${_bc:-0}" -gt 0 ] && _st="warn"
+                    _lg_add_row "f2b:${_jl}" "[FAIL2BAN] jail: ${_jl}" "$_st" "차단:${_bc:-0}건" "Enter 로 차단 IP 목록 확인 · [f] 차단로그" "f2b|${_jl}||"
+                done
+            fi
+
+            # 3) iptables DROP rules (latest 35)
+            if [ "$_LG_HAS_IPT" = "1" ]; then
+                while IFS='|' read -r _pkts _bytes _src; do
+                    [ -z "$_src" ] && continue
+                    _lg_add_row "ipt:${_src}" "[DROP] ${_src}" "crit" "pkts:${_pkts}" "bytes:${_bytes}  ([u]차단해제 [Enter]WHOIS)" "ip|${_src}|drop|"
+                done < <(iptables -L INPUT -v -n 2>/dev/null | awk '$3=="DROP" && $8 != "0.0.0.0/0" {print $1 "|" $2 "|" $8}' | tail -n 35)
+            fi
+
+            # 4) Optional /root/_ipbanlist
+            if [ -f /root/_ipbanlist ]; then
+                _cnt=$(wc -l < /root/_ipbanlist 2>/dev/null | tr -d ' \r\n')
+                _lg_add_row "banfile:list" "[FILE] /root/_ipbanlist" "info" "${_cnt:-0}줄" "호스팅 차단 IP 누적 이력 조회" "file|/root/_ipbanlist||"
+            fi
+            ;;
+
+        6) # AllTools: Legacy [l] Commands + Diagnostic & Security Shortcuts
+            while IFS='|' read -r _f1 _f2 _f3 _f4; do
+                [ -z "$_f1" ] && continue
+                _lg_add_row "$_f1" "[$_f1] $_f2" "tool" "$_f3" "$_f4" "tool|$_f1|$_f3"
+            done << 'EOF'
+fn:fault_brief|1분 종합 장애 브리핑 한 화면 출력|[장애진단]|Load·MEM·Disk·Inode·D-state·Failed·OOM·I/O 원샷 요약
+fn:hack_brief|종합 해킹·침해 점검 리포트 생성|[보안진단]|브루트포스·은닉파일·deleted exe·크론·계정·포트 전체 리포트
+fn:webshell_scan|웹셸 & 최근 7일 변조 PHP 정밀 스캔|[보안진단]|웹루트 eval/base64/shell_exec 의심 PHP 탐색 (30초상한)
+fn:suid_scan|SUID/SGID 및 /etc 최근 3일 변조 스캔|[보안진단]|권한상승 백도어 및 핵심 설정 변조 탐색
+fn:dmesg|커널 부팅/하드웨어 메시지 (dmesg)|[커널로그]|dmesg 컬러 페이저 열람 (cpipe + less)
+fn:j_live|실시간 시스템 저널 추적 (journalctl -f)|[실시간로그]|systemd 전체 저널 실시간 모니터링
+fn:j_kern|실시간 커널 저널 추적 (journalctl -fk)|[실시간로그]|커널 이벤트 실시간 모니터링
+fn:recent60_view|최근 60분 내 수정 로그 선택 조회|[파일로그]|/var/log 최근 60분 갱신 파일 선택 페이저 보기
+fn:recent60_tail|최근 60분 내 수정 로그 실시간 tail|[파일로그]|/var/log 최근 60분 갱신 파일 실시간 추적
+fn:auth_tail|주요 보안/인증/크론 로그 역순 Top50|[보안로그]|secure·auth·cron·daemon·messages 역순 50줄
+fn:explorer_log|로그 폴더 탐색기 열기 (/var/log/)|[파일탐색]|explorer 로 /var/log 디렉터리 탐색
+fn:lsof_port|특정 포트 점유 프로세스 상세 조회|[열린파일]|포트번호 입력 -> lsof/ss + ps -fp 상세
+fn:lsof_dir|특정 디렉터리 점유 프로세스 조회 (+D)|[열린파일]|/etc·/var·/root·/home1 점유 프로세스 확인
+fn:install_lsof|lsof 패키지 설치 (yyay lsof)|[패키지]|열린파일 조회 도구 lsof 자동 설치
+fn:logsff|종합 로그 뷰어 헬퍼 선택 (logsff)|[헬퍼함수]|go.sh 내장 log 관련 함수 선택 실행
+fn:logsfff|내장 로그 헬퍼 함수 목록 보기 (logsfff)|[헬퍼함수]|go.sh log 관련 함수 정의 전체 열람
+fn:iftop_cap|실시간 패킷 트래픽 캡처 (iftop 10초)|[트래픽]|인터페이스별 실시간 송수신 호스트 10초 캡처
+fn:iftop_top5|상위 5개 통신 호스트 /24 요약 (cip24)|[트래픽]|iftop 상위 5개 통신 대역 /24 집계
+fn:ipbanlog|방화벽/Fail2ban 차단 이력 로그|[방화벽]|fail2ban·iptables 차단/거부 로그 조회
+dd|DDoS 공격 관리 · 연결수/차단 메뉴 [dd]|[서브메뉴]|기존 [dd] DDoS 공격 관리 메뉴로 이동 (종료 시 복귀)
+p|시스템 정보 / 프로세스 관리 메뉴 [p]|[서브메뉴]|기존 [p] 프로세스·리소스 관리 메뉴로 이동 (종료 시 복귀)
+nms|Unified Network Studio [nms]|[TUI스튜디오]|네트워크·라우팅·DNS·방화벽 통합 TUI 실행
+EOF
+            if [ "$_LG_HAS_DW" = "1" ] || [ "$_LG_HAS_SET410" = "1" ]; then
+                _lg_add_row "apps_ddos" "[apps_ddos] BYUS 디도스·IP차단 앱 (set410/ibr)" "tool" "[BYUS앱]" "set410·ibr·watch_ftp_hack 호스팅 방어 메뉴" "tool|apps_ddos|[BYUS앱]"
+                _lg_add_row "apps_sys"  "[apps_sys] BYUS 데몬감시·알림 앱 (daemonwatch)" "tool" "[BYUS앱]" "daemonwatch·teldrive/thin_pool 가드·scppallc" "tool|apps_sys|[BYUS앱]"
+            fi
+            ;;
+    esac
+}
+
+_lg_build_view() {
+    _LG_VIEW=()
+    _LG_VCNT=0
+    local _i=0 _q _hay
+    _q=$(printf '%s' "$_LG_SEARCH" | tr '[:upper:]' '[:lower:]')
+    while [ "$_i" -lt "$_LG_TOTAL" ]; do
+        if [ -z "$_q" ]; then
+            _LG_VIEW[$_LG_VCNT]="$_i"
+            _LG_VCNT=$((_LG_VCNT + 1))
+        else
+            _hay=$(printf '%s %s %s %s' "${_LG_NAMES[$_i]}" "${_LG_COL2[$_i]}" "${_LG_COL3[$_i]}" "${_LG_META[$_i]}" | tr '[:upper:]' '[:lower:]')
+            case "$_hay" in
+                *"$_q"*)
+                    _LG_VIEW[$_LG_VCNT]="$_i"
+                    _LG_VCNT=$((_LG_VCNT + 1))
+                    ;;
+            esac
+        fi
+        _i=$((_i + 1))
+    done
+    [ "$_LG_CUR" -ge "$_LG_VCNT" ] && _LG_CUR=$((_LG_VCNT > 0 ? _LG_VCNT - 1 : 0))
+    [ "$_LG_CUR" -lt 0 ] && _LG_CUR=0
+    [ "$_LG_TOP" -gt "$_LG_CUR" ] && _LG_TOP="$_LG_CUR"
+}
+
+_lg_render_row() {
+    local _vidx="$1" _is_cur="$2"
+    local _idx="${_LG_VIEW[$_vidx]}"
+    local _st="${_LG_STATE[$_idx]}"
+    local _nm="${_LG_NAMES[$_idx]}"
+    local _c2="${_LG_COL2[$_idx]}"
+    local _c3="${_LG_COL3[$_idx]}"
+    local _mark=" " _bg="" _rst='\033[0m' _ico _gap=" "
+
+    if [ "$_LG_ENC" = "euckr" ]; then
+        _gap="  "
+        case "$_st" in
+            ok)   _ico="●"; _bg="$_TUI_OK" ;;
+            warn) _ico="◐"; _bg="$_TUI_WARN" ;;
+            crit) _ico="!"; _bg="$_TUI_ERR" ;;
+            tool) _ico="▸"; _bg="$_TUI_INFO" ;;
+            *)    _ico="◆"; _bg="$_TUI_INFO" ;;
+        esac
+    else
+        case "$_st" in
+            ok)   _ico="🟢"; _bg="$_TUI_OK" ;;
+            warn) _ico="🟡"; _bg="$_TUI_WARN" ;;
+            crit) _ico="🔴"; _bg="$_TUI_ERR" ;;
+            tool) _ico="🔧"; _bg="$_TUI_INFO" ;;
+            *)    _ico="🔹"; _bg="$_TUI_INFO" ;;
+        esac
+    fi
+
+    if [ "$_is_cur" = "1" ]; then
+        _mark="▶"
+        if [ "$_st" = "ok" ]; then
+            _bg="$_TUI_SEL_OK"
+        else
+            _bg="$_TUI_SEL_BG"
+        fi
+    fi
+
+    _lg_fit "$_nm" 36 1; _nm="$_LG_FIT"
+    _lg_fit "$_c2" 16 1; _c2="$_LG_FIT"
+    local _c3_max=$((_LG_COLS - 62))
+    [ "$_c3_max" -lt 14 ] && _c3_max=14
+    _lg_fit "$_c3" "$_c3_max" 0; _c3="$_LG_FIT"
+
+    _lg_p "${_bg} %s %s${_gap}%s  %s  %s\033[K${_rst}" "$_mark" "$_ico" "$_nm" "$_c2" "$_c3"
+}
+
+_lg_render_full() {
+    local _TS_LINES="" _TS_COLS=""
+    _get_term_size
+    _LG_LINES="${_TS_LINES:-24}"
+    _LG_COLS="${_TS_COLS:-100}"
+    [ "$_LG_LINES" -lt 16 ] && _LG_LINES=16
+    [ "$_LG_COLS" -lt 70 ] && _LG_COLS=70
+    _LG_PAGE=$((_LG_LINES - 9))
+    [ "$_LG_PAGE" -lt 5 ] && _LG_PAGE=5
+
+    if [ "$_LG_CUR" -lt "$_LG_TOP" ]; then
+        _LG_TOP="$_LG_CUR"
+    elif [ "$_LG_CUR" -ge $((_LG_TOP + _LG_PAGE)) ]; then
+        _LG_TOP=$((_LG_CUR - _LG_PAGE + 1))
+    fi
+
+    printf '\033[H'
+    local _hc="$_TUI_HDR_OK" _hlbl="OK"
+    if [ "$_LG_HEALTH" = "CRIT" ]; then _hc="$_TUI_HDR_ERR"; _hlbl="CRIT!"
+    elif [ "$_LG_HEALTH" = "WARN" ]; then _hc="$_TUI_HDR_WARN"; _hlbl="WARN"
+    fi
+    _lg_p "${_TUI_HDR_ACC} ◈ Log · OpenFiles · Security Guard [lgms] ${_TUI_HDR_BG} %s ${_TUI_HDR_DIM}Load:%s Disk:%s%% Inode:%s%% Fail:%s ${_hc}[%s]\033[K${_TUI_RST}\n" \
+        "$_LG_HOST" "$_LG_LOAD" "$_LG_DISK_MAX" "$_LG_INODE_MAX" "$_LG_FAIL_SVC" "$_hlbl"
+
+    local _t _tlbl _tbar=""
+    for _t in 1 2 3 4 5 6; do
+        case "$_t" in
+            1) _tlbl="1:SysLogs" ;;
+            2) _tlbl="2:OpenFiles" ;;
+            3) _tlbl="3:HackAudit" ;;
+            4) _tlbl="4:FaultDiag" ;;
+            5) _tlbl="5:Ban&FW" ;;
+            6) _tlbl="6:AllTools" ;;
+        esac
+        if [ "$_t" = "$_LG_TAB" ]; then
+            _tbar="${_tbar}${_TUI_TAB_ON} [${_tlbl}] ${_TUI_RST} "
+        else
+            _tbar="${_tbar}${_TUI_TAB_OFF} ${_tlbl} ${_TUI_RST} "
+        fi
+    done
+    _lg_p "${_tbar}\033[K\n"
+
+    local _sub_tag=""
+    if [ "$_LG_TAB" = "2" ]; then
+        case "${_LG_OF_MODE:-listen}" in
+            listen)  _sub_tag=" [모드:LISTEN 포트]" ;;
+            estab)   _sub_tag=" [모드:ESTABLISHED 외부연결]" ;;
+            deleted) _sub_tag=" [모드:(deleted) 유령파일]" ;;
+            fdtop)   _sub_tag=" [모드:FD 과다점유 Top30]" ;;
+            dir)     _sub_tag=" [모드:디렉터리 점유 ${_LG_OF_DIR:-/etc}]" ;;
+        esac
+    fi
+
+    if [ "${_LG_LOADING:-0}" = "1" ]; then
+        _lg_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}(로그·소켓·보안 점검 데이터 수집 중...)${_TUI_RST} ${_TUI_DIV}─────────────────────────────────${_TUI_RST}\033[K\n"
+    elif [ -n "$_LG_SEARCH" ]; then
+        _lg_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]%s${_TUI_RST} ${_TUI_DIV}─────────────────────────────────────${_TUI_RST}\033[K\n" "$_LG_SEARCH" "$_LG_VCNT" "$_sub_tag"
+    else
+        _lg_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_DIM}(%d건)%s${_TUI_RST} ${_TUI_DIV}────────────────────────────────────────────────────${_TUI_RST}\033[K\n" "$_LG_VCNT" "$_sub_tag"
+    fi
+
+    case "$_LG_TAB" in
+        1) _lg_p "${_TUI_COL_HDR}      %-36s  %-16s  %s${_TUI_RST}\033[K\n" "LOG SOURCE / PATH" "SIZE / TYPE" "STATUS / ACTIONS" ;;
+        2) _lg_p "${_TUI_COL_HDR}      %-36s  %-16s  %s${_TUI_RST}\033[K\n" "SOCKET / PROCESS / FILE" "PID / SIZE" "DETAIL" ;;
+        3) _lg_p "${_TUI_COL_HDR}      %-36s  %-16s  %s${_TUI_RST}\033[K\n" "SECURITY / INTRUSION CHECK" "RESULT" "EVIDENCE / SUMMARY" ;;
+        4) _lg_p "${_TUI_COL_HDR}      %-36s  %-16s  %s${_TUI_RST}\033[K\n" "FAULT / BOTTLENECK CHECK" "METRIC" "DIAGNOSIS SUMMARY" ;;
+        5) _lg_p "${_TUI_COL_HDR}      %-36s  %-16s  %s${_TUI_RST}\033[K\n" "IP / JAIL / FIREWALL RULE" "HITS / COUNT" "INFO / ACTION" ;;
+        6) _lg_p "${_TUI_COL_HDR}      %-36s  %-16s  %s${_TUI_RST}\033[K\n" "[KEY] LOG / SECURITY / DIAG TOOL" "CATEGORY" "DESCRIPTION" ;;
+    esac
+
+    local _r=0 _v
+    while [ "$_r" -lt "$_LG_PAGE" ]; do
+        _v=$((_LG_TOP + _r))
+        if [ "$_v" -lt "$_LG_VCNT" ]; then
+            if [ "$_v" -eq "$_LG_CUR" ]; then
+                _lg_render_row "$_v" 1
+            else
+                _lg_render_row "$_v" 0
+            fi
+            printf '\n'
+        else
+            if [ "$_r" -eq 0 ] && [ "${_LG_LOADING:-0}" = "1" ]; then
+                _lg_p '   \033[1;33m⏳ 시스템 로그·열린파일·보안/장애 지표를 수집 중입니다... 잠시만 기다려 주세요.\033[0m\033[K\n'
+            elif [ "$_r" -eq 0 ] && [ "$_LG_VCNT" -eq 0 ]; then
+                _lg_p '   \033[0;33m(표시할 항목이 없습니다. r 새로고침 또는 ESC 로 검색 초기화)\033[0m\033[K\n'
+            else
+                printf '\033[K\n'
+            fi
+        fi
+        _r=$((_r + 1))
+    done
+
+    _lg_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
+    case "$_LG_TAB" in
+        1) _lg_p "${_TUI_KEY}[Enter]${_TUI_RST}역순조회 ${_TUI_OK}[f]${_TUI_RST}실시간tail ${_TUI_ERR}[e]${_TUI_RST}에러필터 ${_TUI_KEY}[u]${_TUI_RST}유닛 ${_TUI_KEY}[b]${_TUI_RST}부팅 ${_TUI_KEY}[t]${_TUI_RST}시간 ${_TUI_KEY}[v]${_TUI_RST}vi2 ${_TUI_KEY}[o]${_TUI_RST}탐색기\033[K\n" ;;
+        2) _lg_p "${_TUI_KEY}[m]${_TUI_RST}모드전환(LISTEN/ESTAB/DELETED/FD/DIR) ${_TUI_KEY}[Enter/i]${_TUI_RST}PID상세 ${_TUI_KEY}[p]${_TUI_RST}포트 ${_TUI_KEY}[d]${_TUI_RST}폴더 ${_TUI_WARN}[B]${_TUI_RST}IP차단 ${_TUI_ERR}[K]${_TUI_RST}종료\033[K\n" ;;
+        3) _lg_p "${_TUI_KEY}[Enter/i]${_TUI_RST}증거상세 ${_TUI_WARN}[W]${_TUI_RST}웹셸정밀스캔 ${_TUI_WARN}[S]${_TUI_RST}SUID/변조스캔 ${_TUI_ERR}[B]${_TUI_RST}IP차단 ${_TUI_ERR}[Q]${_TUI_RST}chmod000격리 ${_TUI_OK}[X]${_TUI_RST}리포트저장\033[K\n" ;;
+        4) _lg_p "${_TUI_KEY}[Enter/i]${_TUI_RST}원인상세·복구가이드 ${_TUI_OK}[T]${_TUI_RST}1분종합장애브리핑 ${_TUI_WARN}[R]${_TUI_RST}실패서비스재시작 ${_TUI_OK}[X]${_TUI_RST}장애리포트저장\033[K\n" ;;
+        5) _lg_p "${_TUI_KEY}[Enter/i]${_TUI_RST}WHOIS/IP상세 ${_TUI_ERR}[b]${_TUI_RST}IP차단(/32·/24·/16) ${_TUI_OK}[u]${_TUI_RST}차단해제 ${_TUI_KEY}[f]${_TUI_RST}차단로그 ${_TUI_KEY}[d]${_TUI_RST}DDoS메뉴[dd]\033[K\n" ;;
+        6) _lg_p "${_TUI_KEY}[Enter]${_TUI_RST}선택 도구/메뉴 실행 (종료 후 lgms 자동 복귀)   ${_TUI_KEY}[/]${_TUI_RST}키워드 필터링\033[K\n" ;;
+    esac
+    _lg_p "${_TUI_DIM}[↑↓]이동 [←→/Tab/1-6]탭전환 [/]검색 [r]새로고침 [?]도움말 [q/ESC]종료${_TUI_RST}\033[K\n"
+    _lg_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_LG_MSG:-}"
+    _LG_DIRTY=0
+    _LG_PREV_CUR="$_LG_CUR"
+    _LG_PREV_TOP="$_LG_TOP"
+}
+
+_lg_render_delta() {
+    if [ "$_LG_DIRTY" = "1" ]; then
+        _lg_render_full
+        return
+    fi
+    if [ "$_LG_CUR" -lt "$_LG_TOP" ] || [ "$_LG_CUR" -ge $((_LG_TOP + _LG_PAGE)) ]; then
+        _lg_render_full
+        return
+    fi
+    if [ "$_LG_PREV_TOP" -ne "$_LG_TOP" ]; then
+        _lg_render_full
+        return
+    fi
+    if [ "$_LG_PREV_CUR" -ne "$_LG_CUR" ] && [ "$_LG_VCNT" -gt 0 ]; then
+        local _orow=$((5 + _LG_PREV_CUR - _LG_TOP))
+        local _nrow=$((5 + _LG_CUR - _LG_TOP))
+        printf '\033[%d;1H' "$_orow"
+        _lg_render_row "$_LG_PREV_CUR" 0
+        printf '\033[%d;1H' "$_nrow"
+        _lg_render_row "$_LG_CUR" 1
+        _LG_PREV_CUR="$_LG_CUR"
+    fi
+}
+
+_lg_load_tab_async() {
+    local _tdir _tmp _done _had_m _i _f1 _f2 _f3 _f4 _f5 _f6 _f7
+    _tdir=$(_lg_tmpdir)
+    while true; do
+        _LG_LOADING=1
+        _LG_TOTAL=0
+        _LG_VCNT=0
+        _LG_DIRTY=1
+        _lg_render_full
+
+        ( umask 077; : > "${_tdir}/.go_lgms_tab_$$" ) 2>/dev/null
+        _tmp="${_tdir}/.go_lgms_tab_$$"
+        _done="${_tmp}.done"
+        rm -f "$_done" "${_tmp}.tmp" 2>/dev/null
+        _LG_BG_TMP="$_tmp"
+
+        _had_m=0
+        case "$-" in *m*) _had_m=1; set +m ;; esac
+        (
+            umask 077
+            _lg_load_tab
+            _i=0
+            : > "${_tmp}.tmp"
+            while [ "$_i" -lt "$_LG_TOTAL" ]; do
+                printf '%s\037%s\037%s\037%s\037%s\037%s\037.\n' \
+                    "${_LG_IDS[$_i]}" "${_LG_NAMES[$_i]}" "${_LG_STATE[$_i]}" \
+                    "${_LG_COL2[$_i]}" "${_LG_COL3[$_i]}" "${_LG_META[$_i]}" >> "${_tmp}.tmp"
+                _i=$((_i + 1))
+            done
+            mv -f "${_tmp}.tmp" "$_tmp" 2>/dev/null
+            : > "$_done"
+        ) </dev/null >/dev/null 2>&1 &
+        _LG_BG_PID=$!
+        [ "$_had_m" = "1" ] && set -m
+
+        _tui_poll_tab_load "$_done" "$_LG_TAB" "$_LG_ENC" "_lg_p" 6
+        case "$_TUI_POLL_ACT" in
+            tab)
+                _tui_bg_cleanup "$_LG_BG_PID" "$_LG_BG_TMP"
+                _LG_BG_PID=""; _LG_BG_TMP=""
+                _LG_TAB="$_TUI_POLL_VAL"; _LG_CUR=0; _LG_TOP=0; _LG_SEARCH=""
+                continue
+                ;;
+            reload)
+                _tui_bg_cleanup "$_LG_BG_PID" "$_LG_BG_TMP"
+                _LG_BG_PID=""; _LG_BG_TMP=""
+                continue
+                ;;
+            quit)
+                _tui_bg_cleanup "$_LG_BG_PID" "$_LG_BG_TMP"
+                _LG_BG_PID=""; _LG_BG_TMP=""
+                _LG_LOADING=0; _LG_REQ_QUIT=1
+                return 0
+                ;;
+        esac
+
+        _had_m=0
+        case "$-" in *m*) _had_m=1; set +m ;; esac
+        wait "$_LG_BG_PID" 2>/dev/null
+        [ "$_had_m" = "1" ] && set -m
+
+        _LG_TOTAL=0
+        if [ -f "$_tmp" ]; then
+            while IFS=$'\x1f' read -r _f1 _f2 _f3 _f4 _f5 _f6 _f7; do
+                _LG_IDS[$_LG_TOTAL]="$_f1"
+                _LG_NAMES[$_LG_TOTAL]="$_f2"
+                _LG_STATE[$_LG_TOTAL]="$_f3"
+                _LG_COL2[$_LG_TOTAL]="$_f4"
+                _LG_COL3[$_LG_TOTAL]="$_f5"
+                _LG_META[$_LG_TOTAL]="$_f6"
+                _LG_TOTAL=$((_LG_TOTAL + 1))
+            done < "$_tmp"
+        fi
+        rm -f "$_tmp" "${_tmp}.tmp" "$_done" 2>/dev/null
+        _LG_BG_PID=""; _LG_BG_TMP=""
+        _LG_LOADING=0
+        _lg_build_view
+        _LG_MSG=""
+        _LG_DIRTY=1
+        return 0
+    done
+}
+
+# --- lgms Actions: Log Viewer / PID Inspector / Security / Fault / Ban ---
+
+_lg_pipe_color() {
+    if declare -f cpipe >/dev/null 2>&1; then
+        cpipe
+    else
+        cat
+    fi
+}
+
+_lg_act_log_view() {
+    local _mode="$1" _idx="$2"
+    local _m1 _m2
+    IFS='|' read -r _m1 _m2 < <(printf '%s\n' "${_LG_META[$_idx]}")
+    _lg_leave_tui
+
+    case "$_m1" in
+        journal)
+            case "$_mode" in
+                live)
+                    if [ "$_m2" = "kern" ]; then journalctl -fk
+                    elif [ "$_m2" = "err" ]; then journalctl -f -p warning
+                    else journalctl -f
+                    fi
+                    ;;
+                err)
+                    journalctl -rp warning -n 500 --no-pager 2>/dev/null | _lg_pipe_color | less -RX
+                    ;;
+                *)
+                    case "$_m2" in
+                        err)    journalctl -rp warning -n 500 --no-pager 2>/dev/null | _lg_pipe_color | less -RX ;;
+                        kern)   journalctl -rk -n 500 --no-pager 2>/dev/null | _lg_pipe_color | less -RX ;;
+                        reason) journalctl -rx -n 300 --no-pager 2>/dev/null | _lg_pipe_color | less -RX ;;
+                        *)      journalctl -re -n 1000 --no-pager 2>/dev/null | _lg_pipe_color | less -RX ;;
+                    esac
+                    ;;
+            esac
+            ;;
+        dmesg)
+            case "$_mode" in
+                live)
+                    if dmesg -w >/dev/null 2>&1; then dmesg -w | _lg_pipe_color
+                    else dmesg | tail -n 80 | _lg_pipe_color; _lg_pause
+                    fi
+                    ;;
+                err)
+                    dmesg 2>/dev/null | grep -iE 'err|warn|fail|oom|killed|segfault|i/o|read-only|trace|bug|reset' | _lg_pipe_color | less -RX
+                    ;;
+                *)
+                    dmesg 2>/dev/null | _lg_pipe_color | less -RX +G
+                    ;;
+            esac
+            ;;
+        file)
+            if [ ! -r "$_m2" ]; then
+                _lg_p "${_TUI_ERR}읽기 불가 파일: %s${_TUI_RST}\n" "$_m2"
+                _lg_pause
+            else
+                case "$_mode" in
+                    live)
+                        _lg_p "${_TUI_INFO}◈ 실시간 모니터링 (Ctrl+C 로 복귀): %s${_TUI_RST}\n\n" "$_m2"
+                        ( trap 'exit 0' INT; tail -n 40 -f "$_m2" | _lg_pipe_color )
+                        ;;
+                    err)
+                        _lg_p "${_TUI_WARN}◈ 에러/경고 필터 조회: %s${_TUI_RST}\n" "$_m2"
+                        tail -n 10000 "$_m2" 2>/dev/null | grep -iE 'err|crit|alert|emerg|fail|fatal|oom|killed|segfault|denied|refused|attack|hack|invalid|warning' | tac 2>/dev/null | _lg_pipe_color | less -RX
+                        ;;
+                    vi)
+                        if declare -f vi2 >/dev/null 2>&1; then vi2 "$_m2"; else vi "$_m2"; fi
+                        ;;
+                    *)
+                        if command -v tac >/dev/null 2>&1; then
+                            tail -n 3000 "$_m2" 2>/dev/null | tac | _lg_pipe_color | less -RX
+                        else
+                            tail -n 1000 "$_m2" 2>/dev/null | _lg_pipe_color | less -RX
+                        fi
+                        ;;
+                esac
+            fi
+            ;;
+    esac
+    _lg_enter_tui
+    _LG_MSG="✔ 로그 조회 완료: ${_LG_NAMES[$_idx]}"
+}
+
+_lg_act_pid_detail() {
+    local _pid="$1" _extra="$2"
+    _lg_leave_tui
+    if [ -z "$_pid" ] || [ "$_pid" = "-" ]; then
+        _lg_p "${_TUI_WARN}선택 항목에 연결된 PID 정보가 없습니다. (%s)${_TUI_RST}\n" "$_extra"
+        _lg_pause
+        _lg_enter_tui
+        return 0
+    fi
+    {
+        printf '\033[1;36m◈ PID 상세 진단: %s\033[0m\n' "$_pid"
+        printf '==================================================================\n'
+        printf '\033[1;33m[1] 프로세스 정보 (ps -fp)\033[0m\n'
+        ps -fp "$_pid" -ww 2>/dev/null || ps -p "$_pid" -f 2>/dev/null || echo "종료된 PID"
+        if [ -d "/proc/$_pid" ]; then
+            printf '\n\033[1;33m[2] 실행경로(exe) & 작업폴더(cwd)\033[0m\n'
+            printf '  exe : %s\n' "$(readlink "/proc/$_pid/exe" 2>/dev/null || echo '-')"
+            printf '  cwd : %s\n' "$(readlink "/proc/$_pid/cwd" 2>/dev/null || echo '-')"
+            printf '  cmd : %s\n' "$(tr '\0' ' ' < "/proc/$_pid/cmdline" 2>/dev/null | cut -c1-200)"
+        fi
+        if command -v pstree >/dev/null 2>&1; then
+            printf '\n\033[1;33m[3] 프로세스 트리 (pstree -sp)\033[0m\n'
+            pstree -sp "$_pid" 2>/dev/null || pstree -p "$_pid" 2>/dev/null
+        fi
+        printf '\n\033[1;33m[4] 열린 네트워크/파일 (상위 40건)\033[0m\n'
+        if [ "$_LG_HAS_LSOF" = "1" ]; then
+            lsof -nP -p "$_pid" 2>/dev/null | head -n 45
+        elif [ -d "/proc/$_pid/fd" ]; then
+            ls -l "/proc/$_pid/fd" 2>/dev/null | head -n 45
+        fi
+    } | _lg_pipe_color | less -RX
+    _lg_enter_tui
+    _LG_MSG="✔ PID ${_pid} 상세 확인 완료"
+}
+
+_lg_act_pid_kill() {
+    local _pid="$1" _comm="$2"
+    if [ -z "$_pid" ] || [ "$_pid" = "-" ] || [ "$_pid" = "1" ]; then
+        _LG_MSG="⚠ 종료할 수 없는 PID 입니다 (${_pid:-없음})"
+        _LG_DIRTY=1
+        return 1
+    fi
+    _lg_leave_tui
+    _lg_p "${_TUI_ERR}⚠ 프로세스 종료 확인: PID=%s (%s)${_TUI_RST}\n\n" "$_pid" "$_comm"
+    ps -fp "$_pid" 2>/dev/null
+    case "$_comm" in
+        sshd|systemd|init|journald|NetworkManager|pvedaemon|pveproxy|corosync)
+            _lg_p "\n${_TUI_ERR}[위험 경고] 핵심 시스템/원격접속 데몬입니다! 종료 시 서버 접속이 끊길 수 있습니다.${_TUI_RST}\n"
+            ;;
+    esac
+    local _sig="" _ans=""
+    printf '\n신호 선택 [1=SIGTERM(안전종료) / 2=SIGKILL(강제 -9) / 0=취소]: '
+    IFS= read -r _sig </dev/tty
+    if [ "$_sig" = "1" ] || [ "$_sig" = "2" ]; then
+        printf '정말 PID %s (%s) 를 종료할까요? [y/N]: ' "$_pid" "$_comm"
+        IFS= read -r _ans </dev/tty
+        if printf '%s' "$_ans" | grep -qE '^[Yy]$'; then
+            if [ "$_sig" = "2" ]; then
+                kill -9 "$_pid" 2>/dev/null && _LG_MSG="✔ kill -9 ${_pid} (${_comm}) 완료" || _LG_MSG="✖ kill 실패: ${_pid}"
+            else
+                kill "$_pid" 2>/dev/null && _LG_MSG="✔ SIGTERM ${_pid} (${_comm}) 전송 완료" || _LG_MSG="✖ kill 실패: ${_pid}"
+            fi
+        else
+            _LG_MSG="취소됨: PID ${_pid}"
+        fi
+    else
+        _LG_MSG="취소됨"
+    fi
+    _lg_enter_tui
+    _lg_load_tab_async
+}
+
+_lg_act_ip_ban() {
+    local _def_ip="$1" _ip="" _mode="" _ans="" _target=""
+    _lg_leave_tui
+    _lg_p "${_TUI_HDR_ACC} ◈ 안전 IP 차단 마법사 (자기 IP·게이트웨이·예외대역 자동 보호) \033[K${_TUI_RST}\n\n"
+    _lg_p "  ${_TUI_DIM}보호 중: 내 SSH IP=%s  GW=%s  127.0.0.0/8${_TUI_RST}\n\n" "${_LG_MY_IP:-미감지}" "${_LG_GW:-미감지}"
+    printf '차단할 IPv4 입력 [%s]: ' "$_def_ip"
+    IFS= read -r _ip </dev/tty
+    [ -z "$_ip" ] && _ip="$_def_ip"
+    _ip="${_ip%%/*}"
+    if ! printf '%s\n' "$_ip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+        _lg_p "${_TUI_ERR}✖ 유효한 IPv4 주소가 아닙니다: %s${_TUI_RST}\n" "$_ip"
+        _lg_pause; _lg_enter_tui; _LG_MSG="✖ 잘못된 IP 형식"; return 1
+    fi
+    if _lg_is_safe_ip "$_ip"; then
+        _lg_p "${_TUI_ERR}⛔ 차단 거부! 보호 대상 IP(내 SSH 접속 IP / 루프백 / 게이트웨이 / 예외대역)입니다: %s${_TUI_RST}\n" "$_ip"
+        _lg_pause; _lg_enter_tui; _LG_MSG="⛔ 보호 대상 IP 차단 거부: ${_ip}"; return 1
+    fi
+    _lg_p "\n  1) 단일 IP 차단 (/32): %s\n" "$_ip"
+    _lg_p "  2) C클래스 대역 차단 (/24): %s.0/24\n" "${_ip%.*}"
+    _lg_p "  3) B클래스 대역 차단 (/16): %s.0.0/16\n" "$(printf '%s' "$_ip" | cut -d. -f1,2)"
+    _lg_p "  0) 취소\n\n"
+    printf '선택 [1]: '
+    IFS= read -r _mode </dev/tty
+    [ -z "$_mode" ] && _mode="1"
+    case "$_mode" in
+        1) _target="$_ip" ;;
+        2) _target="${_ip%.*}.0/24" ;;
+        3) _target="$(printf '%s' "$_ip" | cut -d. -f1,2).0.0/16" ;;
+        *) _lg_enter_tui; _LG_MSG="차단 취소됨"; return 0 ;;
+    esac
+    if [ "$_mode" = "2" ] || [ "$_mode" = "3" ]; then
+        if [ -n "$_LG_MY_IP" ] && [ "${_LG_MY_IP%.*}" = "${_ip%.*}" ]; then
+            _lg_p "${_TUI_ERR}⛔ 경고: 현재 SSH 접속 대역(${_LG_MY_IP})과 동일한 대역이라 차단할 수 없습니다!${_TUI_RST}\n"
+            _lg_pause; _lg_enter_tui; _LG_MSG="⛔ 내 접속 대역 차단 거부"; return 1
+        fi
+    fi
+    printf '정말 iptables INPUT DROP 으로 [%s] 를 차단할까요? [y/N]: ' "$_target"
+    IFS= read -r _ans </dev/tty
+    if printf '%s' "$_ans" | grep -qE '^[Yy]$'; then
+        if iptables -C INPUT -s "$_target" -j DROP 2>/dev/null; then
+            _lg_p "${_TUI_WARN}이미 차단 목록에 존재합니다: %s${_TUI_RST}\n" "$_target"
+        else
+            iptables -I INPUT 1 -s "$_target" -j DROP && _lg_p "${_TUI_OK}✔ 차단 완료: %s${_TUI_RST}\n" "$_target"
+        fi
+        _LG_MSG="✔ IP 차단 완료: ${_target}"
+        _lg_pause
+    else
+        _LG_MSG="취소됨"
+    fi
+    _lg_enter_tui
+    _lg_load_tab_async
+}
+
+_lg_act_ip_unban() {
+    local _src="$1" _ans="" _jl
+    if [ -z "$_src" ]; then
+        _LG_MSG="⚠ 해제할 IP 를 먼저 선택하세요"
+        _LG_DIRTY=1
+        return 1
+    fi
+    _lg_leave_tui
+    _lg_p "${_TUI_OK}◈ 차단 해제 확인: %s${_TUI_RST}\n\n" "$_src"
+    printf 'iptables DROP 규칙(및 fail2ban)에서 [%s] 를 해제할까요? [y/N]: ' "$_src"
+    IFS= read -r _ans </dev/tty
+    if printf '%s' "$_ans" | grep -qE '^[Yy]$'; then
+        while iptables -D INPUT -s "$_src" -j DROP 2>/dev/null; do :; done
+        if [ "$_LG_HAS_F2B" = "1" ]; then
+            for _jl in $(fail2ban-client status 2>/dev/null | sed -n 's/.*Jail list:[[:space:]]*//p' | tr ',' ' '); do
+                fail2ban-client set "$_jl" unbanip "${_src%%/*}" >/dev/null 2>&1 || true
+            done
+        fi
+        _LG_MSG="✔ 차단 해제 완료: ${_src}"
+    else
+        _LG_MSG="해제 취소됨"
+    fi
+    _lg_enter_tui
+    _lg_load_tab_async
+}
+
+_lg_act_ip_whois() {
+    local _ip="${1%%/*}"
+    _lg_leave_tui
+    {
+        printf '\033[1;36m◈ IP 상세 조회: %s\033[0m\n' "$_ip"
+        printf '==================================================================\n'
+        if command -v curl >/dev/null 2>&1; then
+            printf '\033[1;33m[ipinfo.io]\033[0m\n'
+            curl -m 2 -s "https://ipinfo.io/${_ip}" 2>/dev/null || echo "(조회 실패/오프라인)"
+            printf '\n\n'
+        fi
+        if command -v whois >/dev/null 2>&1; then
+            printf '\033[1;33m[whois]\033[0m\n'
+            whois "$_ip" 2>/dev/null | head -n 60
+        fi
+        printf '\n\033[1;33m[현재 이 IP 의 활성 소켓]\033[0m\n'
+        if [ "$_LG_HAS_SS" = "1" ]; then
+            command ss -tnp 2>/dev/null | grep "$_ip" | head -n 30
+        elif [ "$_LG_HAS_NETSTAT" = "1" ]; then
+            netstat -antp 2>/dev/null | grep "$_ip" | head -n 30
+        fi
+    } | _lg_pipe_color | less -RX
+    _lg_enter_tui
+    _LG_MSG="✔ IP 조회 완료: ${_ip}"
+}
+
+_lg_act_webshell_scan() {
+    _lg_leave_tui
+    _lg_p "${_TUI_HDR_ACC} ◈ 웹셸 & 최근 7일 변조 PHP 정밀 스캔 (최대 30초 상한) \033[K${_TUI_RST}\n\n"
+    local _roots="" _d _sel="" _tmo=""
+    for _d in /var/www /home1 /home /srv/www; do
+        [ -d "$_d" ] && _roots="${_roots} ${_d}"
+    done
+    _lg_p "  감지된 웹루트 후보:%s\n" "${_roots:- (없음)}"
+    printf '스캔할 경로 입력 (기본:%s): ' "${_roots# }"
+    IFS= read -r _sel </dev/tty
+    [ -z "$_sel" ] && _sel="${_roots# }"
+    if [ -z "$_sel" ]; then
+        _lg_p "${_TUI_WARN}스캔할 경로가 없습니다.${_TUI_RST}\n"
+        _lg_pause; _lg_enter_tui; return 0
+    fi
+    command -v timeout >/dev/null 2>&1 && _tmo="timeout 30"
+    _lg_p "\n${_TUI_WARN}⏳ 스캔 중... (%s)${_TUI_RST}\n" "$_sel"
+    {
+        printf '\033[1;36m◈ 웹셸 & 최근 7일 변조 PHP 정밀 스캔 결과 (%s)\033[0m\n' "$_sel"
+        printf '==================================================================\n'
+        printf '\033[1;33m[1] 최근 7일 이내 수정된 PHP 파일 (상위 40건)\033[0m\n'
+        $_tmo find $_sel -maxdepth 5 -type f -name '*.php' -mtime -7 -ls 2>/dev/null | head -n 40
+        printf '\n\033[1;33m[2] 웹셸 대표 시그니처 매칭 (eval/base64_decode/gzinflate/shell_exec/passthru/system)\033[0m\n'
+        $_tmo find $_sel -maxdepth 5 -type f -name '*.php' -size -512k -exec grep -HnE '(eval[[:space:]]*\([[:space:]]*(base64_decode|gzinflate|gzuncompress|str_rot13)|shell_exec[[:space:]]*\(|passthru[[:space:]]*\(|FilesMan|WSO |c99shell|r57shell|b374k|assert[[:space:]]*\(\$_)' {} \; 2>/dev/null | head -n 60
+        printf '\n\033[1;32m※ 의심 파일 발견 시 즉시 삭제(rm) 대신 [Q] 키로 chmod 000 격리 후 고객/내용을 확인하세요.\033[0m\n'
+    } | _lg_pipe_color | less -RX
+    _lg_enter_tui
+    _LG_MSG="✔ 웹셸/PHP 정밀 스캔 완료 (${_sel})"
+}
+
+_lg_act_suid_scan() {
+    _lg_leave_tui
+    local _tmo=""
+    command -v timeout >/dev/null 2>&1 && _tmo="timeout 30"
+    _lg_p "${_TUI_WARN}⏳ SUID/SGID 및 /etc 최근 3일 변조 파일 스캔 중 (최대 30초)...${_TUI_RST}\n"
+    {
+        printf '\033[1;36m◈ SUID/SGID 권한상승 & /etc 변조 정밀 점검\033[0m\n'
+        printf '==================================================================\n'
+        printf '\033[1;33m[1] 최근 14일 이내 수정된 SUID/SGID 바이너리\033[0m\n'
+        $_tmo find / -xdev \( -perm -4000 -o -perm -2000 \) -type f -mtime -14 -ls 2>/dev/null | head -n 40
+        printf '\n\033[1;33m[2] 비표준 경로(/tmp /var /home /dev) 내 SUID/SGID 파일\033[0m\n'
+        $_tmo find /tmp /var /home /home1 /dev -maxdepth 4 \( -perm -4000 -o -perm -2000 \) -type f -ls 2>/dev/null | head -n 30
+        printf '\n\033[1;33m[3] 최근 3일 이내 수정된 /etc 설정 파일 (상위 40건)\033[0m\n'
+        $_tmo find /etc -maxdepth 3 -type f -mtime -3 -ls 2>/dev/null | head -n 40
+    } | _lg_pipe_color | less -RX
+    _lg_enter_tui
+    _LG_MSG="✔ SUID/SGID 및 /etc 변조 스캔 완료"
+}
+
+_lg_act_quarantine_file() {
+    _lg_leave_tui
+    _lg_p "${_TUI_ERR}◈ 의심 파일 안전 격리 (chmod 000 — 증거 보존 비파괴 봉쇄)${_TUI_RST}\n\n"
+    local _f="" _ans=""
+    printf '격리할 파일 절대경로 (빈 값=취소): '
+    IFS= read -r _f </dev/tty
+    if [ -z "$_f" ]; then _lg_enter_tui; _LG_MSG="격리 취소됨"; return 0; fi
+    if [ ! -f "$_f" ]; then
+        _lg_p "${_TUI_ERR}파일이 존재하지 않습니다: %s${_TUI_RST}\n" "$_f"
+        _lg_pause; _lg_enter_tui; return 1
+    fi
+    case "$_f" in
+        /bin/*|/sbin/*|/usr/bin/*|/usr/sbin/*|/lib/*|/lib64/*|/etc/passwd|/etc/shadow|/etc/ssh/*)
+            _lg_p "${_TUI_ERR}⛔ 시스템 핵심 경로는 격리할 수 없습니다: %s${_TUI_RST}\n" "$_f"
+            _lg_pause; _lg_enter_tui; _LG_MSG="⛔ 핵심 경로 격리 거부"; return 1
+            ;;
+    esac
+    ls -al "$_f"
+    printf '\n정말 chmod 000 으로 실행/읽기를 완전 봉쇄할까요? [y/N]: '
+    IFS= read -r _ans </dev/tty
+    if printf '%s' "$_ans" | grep -qE '^[Yy]$'; then
+        chmod 000 "$_f" && _LG_MSG="✔ chmod 000 격리 완료: ${_f}" || _LG_MSG="✖ chmod 실패: ${_f}"
+        ls -al "$_f"
+        _lg_pause
+    else
+        _LG_MSG="격리 취소됨"
+    fi
+    _lg_enter_tui
+}
+
+_lg_act_hack_detail() {
+    local _idx="$1" _m1 _m2 _m3 _m4
+    IFS='|' read -r _m1 _m2 _m3 _m4 < <(printf '%s\n' "${_LG_META[$_idx]}")
+    case "$_m2" in
+        webshell) _lg_act_webshell_scan; return 0 ;;
+        suid)     _lg_act_suid_scan; return 0 ;;
+    esac
+    _lg_leave_tui
+    {
+        printf '\033[1;36m◈ 해킹·침해 점검 상세: %s\033[0m\n' "${_LG_NAMES[$_idx]}"
+        printf '==================================================================\n'
+        case "$_m2" in
+            brute)
+                if [ -r "$_m4" ]; then
+                    printf '\033[1;33m[Top 20 공격 IP (%s 최근 8000줄)]\033[0m\n' "$_m4"
+                    tail -n 8000 "$_m4" 2>/dev/null | grep -iE 'failed password|invalid user|authentication failure' | awk '{
+                        for(i=1;i<=NF;i++) { s=$i; gsub(/^.*=/,"",s); gsub(/[^0-9.]/,"",s); if (s ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { c[s]++; break } }
+                    } END { for(k in c) printf "%6d  %s\n", c[k], k }' | sort -nr | head -n 20
+                    printf '\n\033[1;33m[최근 실패 로그 30줄]\033[0m\n'
+                    tail -n 2000 "$_m4" 2>/dev/null | grep -iE 'failed password|invalid user|authentication failure' | tail -n 30
+                fi
+                if command -v lastb >/dev/null 2>&1; then
+                    printf '\n\033[1;33m[lastb 최근 실패 로그인 20건]\033[0m\n'
+                    lastb -n 20 2>/dev/null
+                fi
+                ;;
+            login)
+                printf '\033[1;33m[현재 접속자 (w)]\033[0m\n'; w 2>/dev/null
+                printf '\n\033[1;33m[최근 로그인 이력 (last -n 25)]\033[0m\n'; last -n 25 2>/dev/null
+                ;;
+            tmp)
+                printf '\033[1;33m[/tmp · /var/tmp · /dev/shm 의심/실행/숨김 파일]\033[0m\n'
+                find /tmp /var/tmp /dev/shm -maxdepth 2 -type f \( -perm -0100 -o -name '*.pl' -o -name '*.c' -o -name '*.so' -o -name '*.php' -o -name '*.py' -o -name '.*' \) -ls 2>/dev/null
+                ;;
+            delexe)
+                printf '\033[1;33m[(deleted) 실행 바이너리 프로세스 목록]\033[0m\n'
+                local _pd _ex _p
+                for _pd in /proc/[0-9]*; do
+                    [ -L "$_pd/exe" ] || continue
+                    _ex=$(readlink "$_pd/exe" 2>/dev/null || true)
+                    case "$_ex" in
+                        *" (deleted)")
+                            _p="${_pd##*/}"
+                            printf 'PID=%-7s EXE=%s\n' "$_p" "$_ex"
+                            ps -fp "$_p" 2>/dev/null | sed '1d'
+                            ;;
+                    esac
+                done
+                ;;
+            susps)
+                printf '\033[1;33m[의심 패턴 매칭 프로세스]\033[0m\n'
+                ps -ef 2>/dev/null | grep -iE '(/tmp/|/dev/shm/|/var/tmp/|xmrig|kdevtmpfsi|kinsing|minerd|nc -e|bash -i|perl -e.*socket|python.*socket|curl.*\|.*sh|wget.*\|.*sh)' | grep -vE 'grep|go\.sh|gosh|lgms'
+                ;;
+            uid0)
+                printf '\033[1;33m[UID=0 계정 목록]\033[0m\n'
+                awk -F: '$3==0 {print}' /etc/passwd 2>/dev/null
+                printf '\n\033[1;33m[로그인 쉘이 있는 일반 계정]\033[0m\n'
+                awk -F: '$7 !~ /(nologin|false|sync|shutdown|halt)$/ {print $1, "UID="$3, $6, $7}' /etc/passwd 2>/dev/null
+                printf '\n\033[1;33m[/root/.ssh/authorized_keys]\033[0m\n'
+                [ -f /root/.ssh/authorized_keys ] && ls -al /root/.ssh/authorized_keys && awk '{print NR ": " $1 " " substr($2,1,24) "... " $3}' /root/.ssh/authorized_keys
+                ;;
+            cron)
+                printf '\033[1;33m[Cron 의심 키워드 매칭]\033[0m\n'
+                grep -rniE '(curl|wget|base64|/tmp/|/dev/shm/|nc |bash -i|perl -e|python -c)' /etc/crontab /etc/cron.d /var/spool/cron 2>/dev/null | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#'
+                printf '\n\033[1;33m[최근 7일 수정된 Cron 파일]\033[0m\n'
+                find /etc/crontab /etc/cron.* /var/spool/cron -type f -mtime -7 -ls 2>/dev/null
+                printf '\n\033[1;33m[예약된 at 작업 (atq)]\033[0m\n'
+                command -v atq >/dev/null 2>&1 && atq 2>/dev/null || echo "(atq 없음)"
+                ;;
+            ports)
+                printf '\033[1;33m[외부 개방 리스닝 포트 전체]\033[0m\n'
+                if [ "$_LG_HAS_SS" = "1" ]; then command ss -tulnp 2>/dev/null
+                elif [ "$_LG_HAS_NETSTAT" = "1" ]; then netstat -tulnp 2>/dev/null
+                fi
+                ;;
+            out)
+                printf '\033[1;33m[외부 ESTABLISHED 연결 상위 원격 IP]\033[0m\n'
+                if [ "$_LG_HAS_SS" = "1" ]; then command ss -tnp state established 2>/dev/null | head -n 50
+                elif [ "$_LG_HAS_NETSTAT" = "1" ]; then netstat -antp 2>/dev/null | grep ESTABLISHED | head -n 50
+                fi
+                ;;
+            fw)
+                printf '\033[1;33m[iptables INPUT 요약]\033[0m\n'
+                [ "$_LG_HAS_IPT" = "1" ] && iptables -L INPUT -v -n 2>/dev/null | head -n 50
+                printf '\n\033[1;33m[Fail2ban 상태]\033[0m\n'
+                [ "$_LG_HAS_F2B" = "1" ] && fail2ban-client status 2>/dev/null
+                ;;
+            host)
+                printf '\033[1;33m[/ban 격리 파일 (최근 30개)]\033[0m\n'
+                [ -d /ban ] && ls -altr /ban 2>/dev/null | tail -n 30
+                printf '\n\033[1;33m[/root/_ipbanlist 최근 30줄]\033[0m\n'
+                [ -f /root/_ipbanlist ] && tail -n 30 /root/_ipbanlist
+                printf '\n\033[1;33m[daemonwatch 프로세스]\033[0m\n'
+                ps -ef 2>/dev/null | grep daemonwatch | grep -v grep
+                ;;
+        esac
+    } | _lg_pipe_color | less -RX
+    _lg_enter_tui
+    _LG_MSG="✔ 상세 점검 완료: ${_LG_NAMES[$_idx]}"
+}
+
+_lg_act_fault_detail() {
+    local _idx="$1" _m1 _m2
+    IFS='|' read -r _m1 _m2 < <(printf '%s\n' "${_LG_META[$_idx]}")
+    _lg_leave_tui
+    {
+        printf '\033[1;36m◈ 장애·병목 상세 진단: %s\033[0m\n' "${_LG_NAMES[$_idx]}"
+        printf '==================================================================\n'
+        case "$_m2" in
+            oom)
+                printf '\033[1;33m[dmesg OOM Killer 이력]\033[0m\n'
+                dmesg 2>/dev/null | grep -iE -C 2 'out of memory|killed process|oom-killer' | tail -n 60
+                printf '\n\033[1;33m[메모리 상위 프로세스 Top 10]\033[0m\n'
+                ps aux 2>/dev/null | sort -rn -k 4 | head -n 10
+                ;;
+            io)
+                printf '\033[1;33m[커널 디스크/FS I/O 에러]\033[0m\n'
+                dmesg 2>/dev/null | grep -iE -C 1 'i/o error|buffer i/o|ext[234]-fs error|xfs.*error|blk_update_request|ata[0-9].*error' | tail -n 60
+                ;;
+            rofs)
+                printf '\033[1;33m[/proc/mounts 로컬 디스크 마운트 상태]\033[0m\n'
+                awk '$1 ~ /^\/dev\//' /proc/mounts 2>/dev/null
+                ;;
+            seg)
+                printf '\033[1;33m[Segfault / Call Trace / Hung Task]\033[0m\n'
+                dmesg 2>/dev/null | grep -iE 'segfault at|kernel bug|call trace|soft lockup|hung_task' | tail -n 50
+                ;;
+            disk)
+                printf '\033[1;33m[파티션 용량 (df -h)]\033[0m\n'; df -h 2>/dev/null
+                printf '\n\033[1;33m[/var/log 용량 Top 15]\033[0m\n'
+                du -sk /var/log/* 2>/dev/null | sort -nr | head -n 15
+                ;;
+            inode)
+                printf '\033[1;33m[파티션 Inode 현황 (df -i)]\033[0m\n'; df -i 2>/dev/null
+                printf '\n\033[1;33m[권장 조치]\033[0m\n'
+                printf '  세션(/var/lib/php/session, /tmp) 또는 메일큐(/var/spool/mqueue, clientmqueue) 파일 폭증을 확인하세요.\n'
+                ;;
+            del)
+                printf '\033[1;33m[(deleted) 유령 파일 점유 목록]\033[0m\n'
+                if [ "$_LG_HAS_LSOF" = "1" ]; then
+                    lsof -nP +L1 2>/dev/null | grep '(deleted)' | head -n 50
+                else
+                    echo "lsof 미설치 — Tab 2 (OpenFiles) [m] DELETED 모드에서 /proc 폴백 확인 가능"
+                fi
+                printf '\n\033[1;32m※ 해결: 해당 PID(보통 httpd/nginx/mysqld/rsyslog)를 안전 재시작/리로드하면 공간이 즉시 반환됩니다.\033[0m\n'
+                ;;
+            res)
+                printf '\033[1;33m[메모리 & 스왑 (free -m)]\033[0m\n'; free -m 2>/dev/null
+                printf '\n\033[1;33m[CPU 상위 10개 프로세스]\033[0m\n'; ps aux 2>/dev/null | sort -rn -k 3 | head -n 10
+                printf '\n\033[1;33m[MEM 상위 10개 프로세스]\033[0m\n'; ps aux 2>/dev/null | sort -rn -k 4 | head -n 10
+                ;;
+            dz)
+                printf '\033[1;33m[D-state (Uninterruptible I/O 대기) 프로세스]\033[0m\n'
+                ps -eo pid,ppid,stat,user,wchan:24,cmd 2>/dev/null | awk 'NR==1 || $3 ~ /^D/' | head -n 30
+                printf '\n\033[1;33m[좀비(Z) 프로세스]\033[0m\n'
+                ps -eo pid,ppid,stat,user,cmd 2>/dev/null | awk 'NR==1 || $3 ~ /^Z/' | head -n 30
+                ;;
+            svc)
+                if [ "$_LG_INIT" = "systemd" ]; then
+                    printf '\033[1;33m[실패한 systemd 서비스]\033[0m\n'
+                    systemctl list-units --type=service --state=failed 2>/dev/null
+                else
+                    printf '\033[1;33m[주요 호스팅/시스템 데몬 프로세스]\033[0m\n'
+                    ps -ef 2>/dev/null | grep -E 'httpd|apache2|nginx|mysqld|mariadb|named|sendmail|postfix|sshd|vsftpd|crond' | grep -v grep | head -n 40
+                fi
+                ;;
+            webdb)
+                printf '\033[1;33m[80/443 동시접속 상위 15 IP]\033[0m\n'
+                if [ "$_LG_HAS_SS" = "1" ]; then
+                    command ss -tn 2>/dev/null | awk 'NR>1 && $4 ~ /:(80|443)$/ {r=$5; sub(/:[0-9]+$/,"",r); gsub(/^\[|\]$|^::ffff:/,"",r); c[r]++} END{for(k in c) printf "%6d  %s\n", c[k], k}' | sort -nr | head -n 15
+                elif [ "$_LG_HAS_NETSTAT" = "1" ]; then
+                    netstat -ant 2>/dev/null | awk 'NR>2 && $4 ~ /:(80|443)$/ {r=$5; sub(/:[0-9]+$/,"",r); c[r]++} END{for(k in c) printf "%6d  %s\n", c[k], k}' | sort -nr | head -n 15
+                fi
+                printf '\n\033[1;33m[MySQL / MariaDB 활성 프로세스리스트]\033[0m\n'
+                command -v mysqladmin >/dev/null 2>&1 && mysqladmin processlist 2>/dev/null | head -n 40 || echo "(mysqladmin 없음)"
+                ;;
+            mailq)
+                printf '\033[1;33m[메일 큐 요약]\033[0m\n'
+                if command -v postqueue >/dev/null 2>&1; then postqueue -p 2>/dev/null | tail -n 40
+                elif command -v mailq >/dev/null 2>&1; then mailq 2>/dev/null | head -n 40
+                else echo "(mailq/postqueue 미설치)"
+                fi
+                ;;
+        esac
+    } | _lg_pipe_color | less -RX
+    _lg_enter_tui
+    _LG_MSG="✔ 장애 상세 확인 완료: ${_LG_NAMES[$_idx]}"
+}
+
+_lg_generate_brief() {
+    local _kind="$1" _save="${2:-0}"
+    local _tdir _out=""
+    _tdir=$(_lg_tmpdir)
+    if [ "$_save" = "1" ]; then
+        _out="${_tdir}/lgms_${_kind}_$(date +%Y%m%d_%H%M%S).txt"
+    fi
+    _lg_leave_tui
+    _lg_build_report() {
+        printf '======================================================================\n'
+        printf ' LGMS %s REPORT  |  Host: %s  |  Time: %s\n' "$_kind" "$_LG_HOST" "$(date '+%Y-%m-%d %H:%M:%S')"
+        printf ' OS: %s  |  Init: %s  |  Load: %s (Cores:%s)\n' "$_LG_OS" "$_LG_INIT" "$_LG_LOAD" "$_LG_CORES"
+        printf '======================================================================\n\n'
+        if [ "$_kind" = "FAULT" ]; then
+            printf '[1] UPTIME & MEMORY\n'; uptime; free -m 2>/dev/null; printf '\n'
+            printf '[2] DISK & INODE USAGE\n'; df -h 2>/dev/null; printf '\n'; df -i 2>/dev/null | head -n 15; printf '\n'
+            printf '[3] CPU TOP 8 / MEM TOP 8\n'; ps aux 2>/dev/null | sort -rn -k 3 | head -n 8; printf '\n'
+            ps aux 2>/dev/null | sort -rn -k 4 | head -n 8; printf '\n'
+            printf '[4] D-STATE / ZOMBIE PROCESSES\n'; ps -eo pid,stat,user,cmd 2>/dev/null | awk '$2 ~ /^[DZ]/' | head -n 20; printf '\n'
+            printf '[5] KERNEL OOM / IO / RO-FS / SEGFAULT\n'
+            dmesg 2>/dev/null | grep -iE 'out of memory|killed process|i/o error|read-only|segfault|call trace' | tail -n 25; printf '\n'
+            printf '[6] FAILED SERVICES\n'
+            [ "$_LG_INIT" = "systemd" ] && systemctl list-units --type=service --state=failed --no-legend 2>/dev/null || echo "(SysVinit)"
+        else
+            printf '[1] ACTIVE LOGINS & RECENT LAST\n'; w 2>/dev/null; last -n 10 2>/dev/null; printf '\n'
+            printf '[2] UID=0 ACCOUNTS & RECENT AUTH CHANGES\n'
+            awk -F: '$3==0 {print}' /etc/passwd 2>/dev/null
+            find /etc/passwd /etc/shadow /root/.ssh/authorized_keys -mtime -7 -ls 2>/dev/null; printf '\n'
+            printf '[3] /tmp /dev/shm /var/tmp SUSPICIOUS FILES\n'
+            find /tmp /var/tmp /dev/shm -maxdepth 2 -type f \( -perm -0100 -o -name '*.pl' -o -name '*.c' -o -name '*.so' -o -name '*.php' -o -name '.*' \) -ls 2>/dev/null | head -n 30; printf '\n'
+            printf '[4] SUSPICIOUS PROCESSES\n'
+            ps -ef 2>/dev/null | grep -iE '(/tmp/|/dev/shm/|xmrig|kdevtmpfsi|kinsing|nc -e|bash -i|curl.*\|.*sh)' | grep -vE 'grep|go\.sh|lgms' | head -n 20; printf '\n'
+            printf '[5] LISTENING PORTS\n'
+            if [ "$_LG_HAS_SS" = "1" ]; then command ss -tulnp 2>/dev/null | head -n 40
+            elif [ "$_LG_HAS_NETSTAT" = "1" ]; then netstat -tulnp 2>/dev/null | head -n 40
+            fi
+            printf '\n[6] TOP SSH/AUTH BRUTE-FORCE IPS\n'
+            for _f in /var/log/secure /var/log/auth.log; do
+                [ -r "$_f" ] || continue
+                tail -n 5000 "$_f" 2>/dev/null | grep -iE 'failed password|invalid user' | awk '{for(i=1;i<=NF;i++){s=$i;gsub(/^.*=/,"",s);gsub(/[^0-9.]/,"",s);if(s~/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/){c[s]++;break}}} END{for(k in c) printf "%6d  %s\n",c[k],k}' | sort -nr | head -n 15
+                break
+            done
+        fi
+    }
+    if [ "$_save" = "1" ] && [ -n "$_out" ]; then
+        ( umask 077; _lg_build_report > "$_out" )
+        _lg_p "${_TUI_OK}✔ 리포트 저장 완료 (권한 600): %s${_TUI_RST}\n\n" "$_out"
+        cat "$_out" | _lg_pipe_color | less -RX
+        _LG_MSG="✔ 리포트 저장됨: ${_out}"
+    else
+        _lg_build_report | _lg_pipe_color | less -RX
+        _LG_MSG="✔ ${_kind} 종합 브리핑 확인 완료"
+    fi
+    _lg_enter_tui
+}
+
+_lg_run_tool() {
+    local _tkey="$1" _port="" _dir="" _s=""
+    _lg_leave_tui
+    case "$_tkey" in
+        fn:fault_brief)   _lg_generate_brief FAULT 0; return 0 ;;
+        fn:hack_brief)    _lg_generate_brief HACK 1; return 0 ;;
+        fn:webshell_scan) _lg_act_webshell_scan; return 0 ;;
+        fn:suid_scan)     _lg_act_suid_scan; return 0 ;;
+        fn:dmesg)         dmesg 2>/dev/null | _lg_pipe_color | less -RX +G ;;
+        fn:j_live)        [ "$_LG_HAS_JCTL" = "1" ] && ( trap 'exit 0' INT; journalctl -f ) || { echo "journalctl 미지원"; _lg_pause; } ;;
+        fn:j_kern)        [ "$_LG_HAS_JCTL" = "1" ] && ( trap 'exit 0' INT; journalctl -fk ) || { echo "journalctl 미지원"; _lg_pause; } ;;
+        fn:recent60_view)
+            _s=$(find /var/log -maxdepth 2 -type f -mmin -60 2>/dev/null | pipemenu)
+            [ -n "$_s" ] && [ -r "$_s" ] && { tail -n 3000 "$_s" | tac 2>/dev/null | _lg_pipe_color | less -RX; }
+            ;;
+        fn:recent60_tail)
+            _s=$(find /var/log -maxdepth 2 -type f -mmin -60 2>/dev/null | pipemenu)
+            [ -n "$_s" ] && [ -r "$_s" ] && ( trap 'exit 0' INT; tail -f "$_s" | _lg_pipe_color )
+            ;;
+        fn:auth_tail)
+            _s=$(ls -1 /var/log/cron /var/log/auth.log /var/log/daemon.log /var/log/secure /var/log/messages 2>/dev/null | pipemenu)
+            [ -n "$_s" ] && [ -r "$_s" ] && { tac "$_s" 2>/dev/null | head -n 80 | _lg_pipe_color | less -RX; }
+            ;;
+        fn:explorer_log)
+            if declare -f explorer >/dev/null 2>&1; then explorer /var/log/; else ls -al /var/log/; _lg_pause; fi
+            ;;
+        fn:lsof_port)
+            printf '조회할 포트번호 입력 [80]: '
+            IFS= read -r _port </dev/tty
+            [ -z "$_port" ] && _port="80"
+            {
+                printf '\033[1;36m◈ 포트 %s 점유 프로세스\033[0m\n\n' "$_port"
+                if [ "$_LG_HAS_LSOF" = "1" ]; then lsof -nP -i:"$_port" 2>/dev/null
+                elif [ "$_LG_HAS_SS" = "1" ]; then command ss -tulnp "sport = :${_port} or dport = :${_port}" 2>/dev/null
+                elif [ "$_LG_HAS_NETSTAT" = "1" ]; then netstat -anp 2>/dev/null | grep ":${_port} "
+                fi
+            } | _lg_pipe_color | less -RX
+            ;;
+        fn:lsof_dir)
+            printf '조회할 디렉터리 입력 [/etc]: '
+            IFS= read -r _dir </dev/tty
+            [ -z "$_dir" ] && _dir="/etc"
+            _LG_OF_DIR="$_dir"; _LG_OF_MODE="dir"; _LG_TAB=2
+            _lg_enter_tui; _lg_load_tab_async; return 0
+            ;;
+        fn:install_lsof)
+            if declare -f yyay >/dev/null 2>&1; then yyay lsof; else echo "yyay 없음"; fi
+            _lg_detect_env; _lg_pause
+            ;;
+        fn:logsff)   declare -f logsff >/dev/null 2>&1 && logsff || { echo "logsff 없음"; _lg_pause; } ;;
+        fn:logsfff)  declare -f logsfff >/dev/null 2>&1 && logsfff || { echo "logsfff 없음"; _lg_pause; } ;;
+        fn:iftop_cap)
+            command -v iftop >/dev/null 2>&1 && iftop -n -P -t -s 10 || echo "iftop 미설치 (yyay iftop)"
+            _lg_pause
+            ;;
+        fn:iftop_top5)
+            if command -v iftop >/dev/null 2>&1 && declare -f cip24 >/dev/null 2>&1; then
+                stdbuf -oL iftop -n -P -t -L5 -s 10 | cip24
+            else
+                echo "iftop 또는 cip24 미지원"
+            fi
+            _lg_pause
+            ;;
+        fn:ipbanlog)
+            {
+                printf '\033[1;36m◈ 차단/방화벽 이력 로그 (Fail2ban + iptables + Auth)\033[0m\n\n'
+                if [ -r /var/log/fail2ban.log ]; then tail -n 80 /var/log/fail2ban.log
+                elif [ "$_LG_HAS_JCTL" = "1" ]; then journalctl -u fail2ban -n 80 --no-pager 2>/dev/null
+                fi
+                if [ -f /root/_ipbanlist ]; then
+                    printf '\n--- /root/_ipbanlist (최근 40줄) ---\n'
+                    tail -n 40 /root/_ipbanlist
+                fi
+            } | _lg_pipe_color | less -RX
+            ;;
+        nms)
+            declare -f nms >/dev/null 2>&1 && nms
+            ;;
+        *)
+            if declare -f process_commands >/dev/null 2>&1; then
+                process_commands "$_tkey"
+            else
+                echo "서브메뉴 실행 불가: $_tkey"
+                _lg_pause
+            fi
+            ;;
+    esac
+    _lg_enter_tui
+    _LG_MSG="✔ 실행 완료 후 lgms 복귀: ${_tkey}"
+}
+
+_lg_show_help() {
+    _lg_leave_tui
+    _lg_p "${_TUI_HDR_ACC} ◈ Log · OpenFiles · Security Guard [lgms] 단축키 도움말 \033[K${_TUI_RST}\n\n"
+    _lg_p "  ${_TUI_KEY}[공통]${_TUI_RST}\n"
+    _lg_p "    ↑↓ / j·k / PgUp·PgDn : 항목 이동          ←→ / Tab / 1~6 : 탭 전환\n"
+    _lg_p "    /                    : 실시간 필터링      ESC            : 검색해제 / 종료\n"
+    _lg_p "    r                    : 상태·탭 새로고침   q              : 종료\n\n"
+    _lg_p "  ${_TUI_KEY}[1:SysLogs]${_TUI_RST}  Enter:역순조회  f:실시간tail  e:에러필터  u:유닛  b:부팅  t:시간  v:vi2  o:탐색기\n"
+    _lg_p "  ${_TUI_KEY}[2:OpenFiles]${_TUI_RST} m:모드전환(LISTEN/ESTAB/DELETED/FD/DIR)  Enter/i:PID상세  p:포트  d:폴더  B:차단  K:종료\n"
+    _lg_p "  ${_TUI_KEY}[3:HackAudit]${_TUI_RST} Enter/i:증거상세  W:웹셸/PHP정밀스캔  S:SUID/etc스캔  B:IP차단  Q:chmod000격리  X:리포트저장\n"
+    _lg_p "  ${_TUI_KEY}[4:FaultDiag]${_TUI_RST} Enter/i:원인·복구상세  T:1분종합장애브리핑  R:실패서비스재시작  X:장애리포트저장\n"
+    _lg_p "  ${_TUI_KEY}[5:Ban&FW]${_TUI_RST}    Enter/i:WHOIS/IP상세  b:안전IP차단  u:차단해제  f:차단로그  d:[dd] DDoS메뉴\n"
+    _lg_p "  ${_TUI_KEY}[6:AllTools]${_TUI_RST}  기존 [l] 전체 명령어 + 종합 리포트 + 연관 메뉴 검색(/) 후 Enter 즉시 실행\n"
+    _lg_pause
+    _lg_enter_tui
+}
+
+lgms() {
+    _lg_detect_env
+
+    _LG_TAB=1
+    case "${1:-}" in
+        1|2|3|4|5|6) _LG_TAB="$1" ;;
+        log|logs)    _LG_TAB=1 ;;
+        file|open|lsof) _LG_TAB=2 ;;
+        hack|sec|audit) _LG_TAB=3 ;;
+        fault|diag|err) _LG_TAB=4 ;;
+        ban|fw|ddos) _LG_TAB=5 ;;
+        tool|all)    _LG_TAB=6 ;;
+    esac
+
+    _LG_OF_MODE="listen"
+    _LG_OF_DIR="/etc"
+    _LG_CUR=0
+    _LG_TOP=0
+    _LG_PREV_CUR=0
+    _LG_PREV_TOP=0
+    _LG_SEARCH=""
+    _LG_LOADING=0
+    _LG_REQ_QUIT=0
+    _LG_BG_PID=""
+    _LG_BG_TMP=""
+    _LG_DIRTY=1
+
+    local _old_trap _k _k2 _k3 _idx _m1 _m2 _m3 _m4 _u _b _t _p _d _svc _esc_t=1
+    [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && _esc_t=0.25
+    _old_trap=$(trap -p INT)
+    trap '_tui_bg_cleanup "$_LG_BG_PID" "$_LG_BG_TMP"; tput cnorm 2>/dev/null; stty sane 2>/dev/null; printf "\n"; return 0' INT
+
+    tput civis 2>/dev/null
+    printf '\033[2J\033[H'
+
+    _lg_load_summary
+    _lg_load_tab_async
+    if [ "$_LG_REQ_QUIT" = "1" ]; then
+        tput cnorm 2>/dev/null; stty sane 2>/dev/null
+        [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+        printf '\n'; return 0
+    fi
+    _LG_MSG="✔ lgms 준비 완료 (1:로그 · 2:열린파일 · 3:해킹점검 · 4:장애진단 · 5:차단 · 6:전체도구)"
+
+    while true; do
+        _lg_render_delta
+        stty -echo 2>/dev/null
+        IFS= read -rsn1 _k </dev/tty 2>/dev/null || break
+
+        if [ "$_k" = $'\x1b' ]; then
+            _k2="" _k3=""
+            IFS= read -rsn1 -t "$_esc_t" _k2 </dev/tty 2>/dev/null
+            if [ -z "$_k2" ] || [ "$_k2" = $'\x1b' ]; then
+                if [ -n "$_LG_SEARCH" ]; then
+                    _LG_SEARCH=""; _LG_CUR=0; _LG_TOP=0; _lg_build_view; _LG_DIRTY=1
+                    continue
+                fi
+                break
+            elif [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                IFS= read -rsn1 -t "$_esc_t" _k3 </dev/tty 2>/dev/null
+                case "$_k3" in
+                    A) [ "$_LG_CUR" -gt 0 ] && _LG_CUR=$((_LG_CUR - 1)) ;;
+                    B) [ "$_LG_CUR" -lt $((_LG_VCNT - 1)) ] && _LG_CUR=$((_LG_CUR + 1)) ;;
+                    C) _LG_TAB=$((_LG_TAB % 6 + 1)); _LG_CUR=0; _LG_TOP=0; _LG_SEARCH=""; _lg_load_tab_async; [ "$_LG_REQ_QUIT" = "1" ] && break ;;
+                    D) _LG_TAB=$(( (_LG_TAB + 4) % 6 + 1 )); _LG_CUR=0; _LG_TOP=0; _LG_SEARCH=""; _lg_load_tab_async; [ "$_LG_REQ_QUIT" = "1" ] && break ;;
+                    5) IFS= read -rsn1 -t "$_esc_t" _ </dev/tty 2>/dev/null; _LG_CUR=$((_LG_CUR - _LG_PAGE)); [ "$_LG_CUR" -lt 0 ] && _LG_CUR=0; _LG_DIRTY=1 ;;
+                    6) IFS= read -rsn1 -t "$_esc_t" _ </dev/tty 2>/dev/null; _LG_CUR=$((_LG_CUR + _LG_PAGE)); [ "$_LG_CUR" -ge "$_LG_VCNT" ] && _LG_CUR=$((_LG_VCNT > 0 ? _LG_VCNT - 1 : 0)); _LG_DIRTY=1 ;;
+                    H) _LG_CUR=0; _LG_DIRTY=1 ;;
+                    F) _LG_CUR=$((_LG_VCNT > 0 ? _LG_VCNT - 1 : 0)); _LG_DIRTY=1 ;;
+                esac
+            fi
+            continue
+        fi
+
+        case "$_k" in
+            q|Q) break ;;
+            $'\t')
+                _LG_TAB=$((_LG_TAB % 6 + 1)); _LG_CUR=0; _LG_TOP=0; _LG_SEARCH=""
+                _lg_load_tab_async
+                [ "$_LG_REQ_QUIT" = "1" ] && break
+                ;;
+            1|2|3|4|5|6)
+                if [ "$_LG_TAB" != "$_k" ]; then
+                    _LG_TAB="$_k"; _LG_CUR=0; _LG_TOP=0; _LG_SEARCH=""
+                    _lg_load_tab_async
+                    [ "$_LG_REQ_QUIT" = "1" ] && break
+                fi
+                ;;
+            k) [ "$_LG_CUR" -gt 0 ] && _LG_CUR=$((_LG_CUR - 1)) ;;
+            j) [ "$_LG_CUR" -lt $((_LG_VCNT - 1)) ] && _LG_CUR=$((_LG_CUR + 1)) ;;
+            \?|h) _lg_show_help ;;
+            /)
+                tput cnorm 2>/dev/null; stty echo 2>/dev/null
+                _lg_p '\n검색어 입력 (빈 값=초기화): '
+                IFS= read -r _LG_SEARCH </dev/tty
+                _LG_CUR=0; _LG_TOP=0; _lg_build_view; _LG_DIRTY=1; tput civis 2>/dev/null
+                ;;
+            r)
+                _lg_load_summary
+                _lg_load_tab_async
+                [ "$_LG_REQ_QUIT" = "1" ] && break
+                _LG_MSG="✔ 상태 및 현재 탭 새로고침 완료"
+                _LG_DIRTY=1
+                ;;
+            *)
+                _idx=""
+                [ "$_LG_VCNT" -gt 0 ] && _idx="${_LG_VIEW[$_LG_CUR]}"
+                case "$_LG_TAB" in
+                    1) # SysLogs
+                        case "$_k" in
+                            "") [ -n "$_idx" ] && _lg_act_log_view view "$_idx" ;;
+                            f)  [ -n "$_idx" ] && _lg_act_log_view live "$_idx" ;;
+                            e)  [ -n "$_idx" ] && _lg_act_log_view err "$_idx" ;;
+                            v)  [ -n "$_idx" ] && _lg_act_log_view vi "$_idx" ;;
+                            o)  _lg_run_tool "fn:explorer_log" ;;
+                            u)
+                                if [ "$_LG_HAS_JCTL" = "1" ]; then
+                                    _lg_leave_tui
+                                    _u=$(systemctl list-unit-files --type=service 2>/dev/null | grep -iE 'enabled|static' | awk -F'.service' '{print $1}' | pipemenu1)
+                                    [ -n "$_u" ] && journalctl -r -u "$_u" -n 500 --no-pager | _lg_pipe_color | less -RX
+                                    _lg_enter_tui
+                                    _LG_MSG="✔ 유닛 로그 확인 완료: ${_u:-취소}"
+                                else
+                                    _LG_MSG="⚠ systemd(journalctl) 미지원 환경입니다"
+                                    _LG_DIRTY=1
+                                fi
+                                ;;
+                            b)
+                                if [ "$_LG_HAS_JCTL" = "1" ]; then
+                                    _lg_leave_tui
+                                    _b=$(printf '%s\n' "-b" "-b -1" "-rb -1" "-b -2" "-rb -2" "-b -3" | pipemenu)
+                                    [ -n "$_b" ] && journalctl $_b --no-pager | _lg_pipe_color | less -RX
+                                    _lg_enter_tui
+                                    _LG_MSG="✔ 부팅 로그 확인 완료: ${_b:-취소}"
+                                else
+                                    _LG_MSG="⚠ systemd(journalctl) 미지원 환경입니다"
+                                    _LG_DIRTY=1
+                                fi
+                                ;;
+                            t)
+                                if [ "$_LG_HAS_JCTL" = "1" ]; then
+                                    _lg_leave_tui
+                                    _t=$(printf '%s\n' "-1hour" "-2hour" "-6hour" "-12hour" "-24hour" | pipemenu)
+                                    [ -n "$_t" ] && journalctl --since "$_t" --no-pager | _lg_pipe_color | less -RX
+                                    _lg_enter_tui
+                                    _LG_MSG="✔ 기간별 로그 확인 완료: ${_t:-취소}"
+                                else
+                                    _LG_MSG="⚠ systemd(journalctl) 미지원 환경입니다"
+                                    _LG_DIRTY=1
+                                fi
+                                ;;
+                        esac
+                        ;;
+
+                    2) # OpenFiles
+                        case "$_k" in
+                            m|M)
+                                case "${_LG_OF_MODE:-listen}" in
+                                    listen)  _LG_OF_MODE="estab" ;;
+                                    estab)   _LG_OF_MODE="deleted" ;;
+                                    deleted) _LG_OF_MODE="fdtop" ;;
+                                    fdtop)   _LG_OF_MODE="dir" ;;
+                                    *)       _LG_OF_MODE="listen" ;;
+                                esac
+                                _LG_CUR=0; _LG_TOP=0; _LG_SEARCH=""
+                                _lg_load_tab_async
+                                ;;
+                            ""|i)
+                                if [ -n "$_idx" ]; then
+                                    IFS='|' read -r _m1 _m2 _m3 _m4 < <(printf '%s\n' "${_LG_META[$_idx]}")
+                                    _lg_act_pid_detail "$_m2" "$_m4"
+                                fi
+                                ;;
+                            p)  _lg_run_tool "fn:lsof_port" ;;
+                            d)
+                                _lg_leave_tui
+                                _d=$(printf '%s\n' "/etc" "/var" "/tmp" "/root" "/script" "/home1" "/home" "직접입력" | pipemenu)
+                                if [ "$_d" = "직접입력" ]; then
+                                    printf '디렉터리 경로 입력: '
+                                    IFS= read -r _d </dev/tty
+                                fi
+                                if [ -n "$_d" ] && [ -d "$_d" ]; then
+                                    _LG_OF_DIR="$_d"; _LG_OF_MODE="dir"; _LG_CUR=0; _LG_TOP=0
+                                    _lg_enter_tui; _lg_load_tab_async
+                                else
+                                    _lg_enter_tui; _LG_MSG="취소됨 또는 없는 폴더"
+                                fi
+                                ;;
+                            B)
+                                if [ -n "$_idx" ]; then
+                                    IFS='|' read -r _m1 _m2 _m3 _m4 < <(printf '%s\n' "${_LG_META[$_idx]}")
+                                    [ "$_m1" = "est" ] && _lg_act_ip_ban "$_m3" || _lg_act_ip_ban ""
+                                else
+                                    _lg_act_ip_ban ""
+                                fi
+                                ;;
+                            K)
+                                if [ -n "$_idx" ]; then
+                                    IFS='|' read -r _m1 _m2 _m3 _m4 < <(printf '%s\n' "${_LG_META[$_idx]}")
+                                    _lg_act_pid_kill "$_m2" "$_m3"
+                                fi
+                                ;;
+                        esac
+                        ;;
+
+                    3) # HackAudit
+                        case "$_k" in
+                            ""|i) [ -n "$_idx" ] && _lg_act_hack_detail "$_idx" ;;
+                            W|w)  _lg_act_webshell_scan ;;
+                            S|s)  _lg_act_suid_scan ;;
+                            B|b)
+                                _m3=""
+                                [ -n "$_idx" ] && IFS='|' read -r _m1 _m2 _m3 _m4 < <(printf '%s\n' "${_LG_META[$_idx]}")
+                                _lg_act_ip_ban "$_m3"
+                                ;;
+                            Q)    _lg_act_quarantine_file ;;
+                            X|x)  _lg_generate_brief HACK 1 ;;
+                        esac
+                        ;;
+
+                    4) # FaultDiag
+                        case "$_k" in
+                            ""|i) [ -n "$_idx" ] && _lg_act_fault_detail "$_idx" ;;
+                            T|t)  _lg_generate_brief FAULT 0 ;;
+                            X|x)  _lg_generate_brief FAULT 1 ;;
+                            R)
+                                if [ "$_LG_INIT" = "systemd" ]; then
+                                    _lg_leave_tui
+                                    _svc=$(systemctl list-units --type=service --state=failed --no-legend 2>/dev/null | awk '{print $1}' | pipemenu1)
+                                    if [ -n "$_svc" ]; then
+                                        printf '실패한 서비스 [%s] 를 재시작할까요? [y/N]: ' "$_svc"
+                                        IFS= read -r _p </dev/tty
+                                        if printf '%s' "$_p" | grep -qE '^[Yy]$'; then
+                                            systemctl restart "$_svc" && systemctl status "$_svc" --no-pager | head -n 15
+                                            _lg_pause
+                                        fi
+                                    else
+                                        echo "실패 상태의 systemd 서비스가 없습니다."
+                                        _lg_pause
+                                    fi
+                                    _lg_enter_tui
+                                    _lg_load_summary; _lg_load_tab_async
+                                else
+                                    _LG_MSG="ℹ SysVinit 서버는 dms 에서 서비스를 제어하세요"
+                                    _LG_DIRTY=1
+                                fi
+                                ;;
+                        esac
+                        ;;
+
+                    5) # Ban&FW
+                        case "$_k" in
+                            ""|i)
+                                if [ -n "$_idx" ]; then
+                                    IFS='|' read -r _m1 _m2 _m3 _m4 < <(printf '%s\n' "${_LG_META[$_idx]}")
+                                    if [ "$_m1" = "ip" ]; then
+                                        _lg_act_ip_whois "$_m2"
+                                    elif [ "$_m1" = "f2b" ]; then
+                                        _lg_leave_tui
+                                        fail2ban-client status "$_m2" 2>/dev/null | _lg_pipe_color | less -RX
+                                        _lg_enter_tui
+                                    elif [ "$_m1" = "file" ]; then
+                                        _lg_leave_tui
+                                        tac "$_m2" 2>/dev/null | head -n 200 | _lg_pipe_color | less -RX
+                                        _lg_enter_tui
+                                    fi
+                                fi
+                                ;;
+                            b|B)
+                                _m2=""
+                                if [ -n "$_idx" ]; then
+                                    IFS='|' read -r _m1 _m2 _m3 _m4 < <(printf '%s\n' "${_LG_META[$_idx]}")
+                                    [ "$_m1" != "ip" ] && _m2=""
+                                fi
+                                _lg_act_ip_ban "$_m2"
+                                ;;
+                            u|U)
+                                if [ -n "$_idx" ]; then
+                                    IFS='|' read -r _m1 _m2 _m3 _m4 < <(printf '%s\n' "${_LG_META[$_idx]}")
+                                    if [ "$_m1" = "ip" ]; then
+                                        _lg_act_ip_unban "$_m2"
+                                    else
+                                        _LG_MSG="⚠ [DROP] 또는 IP 항목을 선택한 뒤 [u] 를 누르세요"
+                                        _LG_DIRTY=1
+                                    fi
+                                fi
+                                ;;
+                            f)  _lg_run_tool "fn:ipbanlog" ;;
+                            d)  _lg_run_tool "dd" ;;
+                        esac
+                        ;;
+
+                    6) # AllTools
+                        case "$_k" in
+                            "")
+                                if [ -n "$_idx" ]; then
+                                    _lg_run_tool "${_LG_IDS[$_idx]}"
+                                fi
+                                ;;
+                        esac
+                        ;;
+                esac
+                ;;
+        esac
+    done
+
+    _tui_bg_cleanup "$_LG_BG_PID" "$_LG_BG_TMP"
+    tput cnorm 2>/dev/null
+    stty sane 2>/dev/null
+    [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+    printf '\n'
+}
+
+logms() { lgms "$@"; }
+
+# ==============================================================================
 # 상위 통합 TUI 관리 허브: tms (Unified TUI Control Center)
 # - 모든 Unified TUI 스튜디오(nms/dms/pms/ums/backup_tui/dkms/pxms)를 한 화면에서
 #   실시간 상태 요약과 함께 일괄 선택·실행(종료 후 자동 복귀)하는 마스터 허브
@@ -25918,7 +28009,20 @@ _tm_load_items() {
     _TM_BADGE[9]="$_hm_b"
     _TM_DESC[9]="호스팅 계정 신규/이전(--from) 셋팅·중복체크·랜덤비번·Dry-Run·addon.ai"
 
-    _TM_TOTAL=10
+    # 11. Log, Open-File & Security Guard Studio (lgms)
+    local _lg_dmax _lg_b="SYSLOG/LSOF"
+    _lg_dmax=$(df -P -k 2>/dev/null | awk 'NR>1 && $1 ~ /^\// {gsub(/%/,"",$5); if($5+0>m) m=$5+0} END{print m+0}')
+    case "$_lg_dmax" in ''|*[!0-9]*) _lg_dmax=0 ;; esac
+    if command -v lsof >/dev/null 2>&1; then
+        _lg_b="Disk:${_lg_dmax}% LSOF:OK"
+    else
+        _lg_b="Disk:${_lg_dmax}% PROC"
+    fi
+    _TM_KEYS[10]="a"; _TM_FN[10]="lgms"; _TM_NAMES[10]="Log·File·Security Guard [lgms]"; _TM_STATE[10]="ready"
+    _TM_BADGE[10]="$_lg_b"
+    _TM_DESC[10]="시스템로그·열린파일·(deleted)누수·해킹침해점검·장애1분진단·IP차단"
+
+    _TM_TOTAL=11
 }
 
 _tm_build_view() {
@@ -26057,9 +28161,9 @@ _tm_render_full() {
     _tm_p "${_TUI_HDR_ACC} ◈ Unified TUI Control Center [tms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}OS:%s  Load:%s  MEM:%s\033[K${_TUI_RST}\n" \
         "$_TM_HOST" "${_TM_OS:0:28}" "$_TM_LOAD" "$_TM_MEM"
     if [ "$_TM_COLS" -lt 90 ]; then
-        _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: 10] ${_TUI_RST}  ${_TUI_INFO}[1~9,0] 또는 ↑↓+Enter 진입 (종료 시 복귀)${_TUI_RST}\033[K\n"
+        _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: 11] ${_TUI_RST}  ${_TUI_INFO}[1~9,0,a] 또는 ↑↓+Enter 진입 (종료 시 복귀)${_TUI_RST}\033[K\n"
     else
-        _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: 10] ${_TUI_RST}  ${_TUI_INFO}원클릭 번호 [1~9,0] 또는 ↑↓ + Enter 로 진입 (종료 시 허브 자동 복귀)${_TUI_RST}\033[K\n"
+        _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: 11] ${_TUI_RST}  ${_TUI_INFO}원클릭 번호 [1~9,0,a] 또는 ↑↓ + Enter 로 진입 (종료 시 허브 자동 복귀)${_TUI_RST}\033[K\n"
     fi
     if [ -n "$_TM_SEARCH" ]; then
         _tm_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}──────────────────────────────────────────────${_TUI_RST}\033[K\n" "$_TM_SEARCH" "$_TM_VCNT"
@@ -26084,8 +28188,8 @@ _tm_render_full() {
     done
 
     _tm_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
-    _tm_p "${_TUI_KEY}[Enter]${_TUI_RST}실행  ${_TUI_KEY}[1-9,0]${_TUI_RST}스튜디오 즉시점프  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[r]${_TUI_RST}상태새로고침  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n"
-    _tm_p "${_TUI_DIM}Direct CLI: nms·dms·pms·ums·backup_tui·dkms·pxms·lms·scms·hms(호스팅셋팅)${_TUI_RST}\033[K\n"
+    _tm_p "${_TUI_KEY}[Enter]${_TUI_RST}실행  ${_TUI_KEY}[1-9,0,a]${_TUI_RST}스튜디오 즉시점프  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[r]${_TUI_RST}상태새로고침  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q/ESC]${_TUI_RST}종료\033[K\n"
+    _tm_p "${_TUI_DIM}Direct CLI: nms·dms·pms·ums·backup_tui·dkms·pxms·lms·scms·hms·lgms(로그/보안)${_TUI_RST}\033[K\n"
     _tm_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_TM_MSG:-}"
     _TM_DIRTY=0
     _TM_PREV_CUR="$_TM_CUR"
@@ -26132,7 +28236,7 @@ tms() {
     _TM_DIRTY=1
     _tm_load_items
     _tm_build_view
-    _TM_MSG="✔ Unified TUI Hub 준비 완료 ([1~9,0] 즉시실행, ↑↓+Enter, / 검색, q/ESC 종료)"
+    _TM_MSG="✔ Unified TUI Hub 준비 완료 ([1~9,0,a] 즉시실행, ↑↓+Enter, / 검색, q/ESC 종료)"
 
     local _old_trap _k _k2 _k3 _idx _esc_t=1
     [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && _esc_t=0.25
@@ -26178,6 +28282,9 @@ tms() {
             0)
                 _tm_launch 9
                 ;;
+            a|A)
+                _tm_launch 10
+                ;;
             "")
                 if [ "$_TM_VCNT" -gt 0 ]; then
                     _idx="${_TM_VIEW[$_TM_CUR]}"
@@ -26198,7 +28305,7 @@ tms() {
             \?|h)
                 tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
                 _tm_p "${_TUI_HDR_ACC} ◈ Unified TUI Control Center [tms] 도움말 \033[K${_TUI_RST}\n\n"
-                _tm_p "  ${_TUI_KEY}[1~9,0]${_TUI_RST}   : 해당 Unified TUI 스튜디오 즉시 실행 (종료 시 tms 로 복귀)\n"
+                _tm_p "  ${_TUI_KEY}[1~9,0,a]${_TUI_RST} : 해당 Unified TUI 스튜디오 즉시 실행 (종료 시 tms 로 복귀)\n"
                 _tm_p "  ${_TUI_KEY}[↑↓/j/k]${_TUI_RST}  : 스튜디오 선택 이동     ${_TUI_KEY}[Enter]${_TUI_RST} : 선택 스튜디오 실행\n"
                 _tm_p "  ${_TUI_KEY}[/]${_TUI_RST}       : 키워드 필터            ${_TUI_KEY}[r]${_TUI_RST}     : 실시간 상태 새로고침\n"
                 _tm_p "  ${_TUI_KEY}[q/ESC]${_TUI_RST}   : 종료 (검색 중 ESC 는 검색 초기화)\n\n"
