@@ -14041,6 +14041,21 @@ _um_gen_password() {
     printf '%s' "$_pw"
 }
 
+# 랜덤2: ppass(호스팅 간편) 스타일 비밀번호 생성 (타임스탬프·요일 기반 영소문자+숫자 치환)
+_um_gen_password_ppass() {
+    local _salt="${1:-0}"
+    local _ts _wd _num
+    _ts=$(date "+%s" 2>/dev/null)
+    _wd=$(date "+%w" 2>/dev/null)
+    [ -z "$_ts" ] && _ts=1700000000
+    [ -z "$_wd" ] && _wd=1
+    _num=$(( (_ts + _salt * 137) * (_wd + 1) / 4 ))
+    printf '%s\n' "$_num" \
+        | sed -e 's/-//g' -e 's/0/b/g' -e 's/1/b/g' -e 's/8/y/g' -e 's/6/s/g' -e 's/33/x/g' \
+        | sed -e 's/bs/n/g' -e 's/54/@/g' -e 's/44/@/g' -e 's/ss/t/g' \
+        | tr -d '\n'
+}
+
 # 단일 계정의 실패 잠금 횟수 조회
 _um_get_fail_cnt() {
     local _u="$1"
@@ -14588,21 +14603,25 @@ _um_reset_password() {
         printf '%s\n' "------------------------------------------------------------------------"
     fi
 
-    local _rand_pw
+    local _rand_pw _rand_pw2 _regen_cnt=0
     _rand_pw=$(_um_gen_password 12)
+    _rand_pw2=$(_um_gen_password_ppass 0)
     _um_p '  \033[1;33m1.\033[0m 🎲 임의 랜덤 비밀번호로 리셋  (생성됨: \033[1;32m%s\033[0m)\n' "$_rand_pw"
-    _um_p '  \033[1;33m2.\033[0m ⌨️  새 비밀번호 직접 입력\n'
-    _um_p '  \033[1;33m3.\033[0m 🔄 랜덤 비밀번호 다시 생성\n'
+    _um_p '  \033[1;33m2.\033[0m 🎲 랜덤2 비밀번호로 리셋      (ppass 방식: \033[1;36m%s\033[0m)\n' "$_rand_pw2"
+    _um_p '  \033[1;33m3.\033[0m ⌨️  새 비밀번호 직접 입력\n'
+    _um_p '  \033[1;33m4.\033[0m 🔄 랜덤 비밀번호 다시 생성\n'
     _um_p '  \033[0;37m0.\033[0m 취소\n'
     printf '%s\n' "------------------------------------------------------------------------"
-    _um_p '선택 [0-3] (기본 1): '
+    _um_p '선택 [0-4] (기본 1): '
     local _sel=""
     IFS= read -r _sel </dev/tty
     [ -z "$_sel" ] && _sel="1"
 
-    while [ "$_sel" = "3" ]; do
+    while [ "$_sel" = "4" ]; do
+        _regen_cnt=$((_regen_cnt + 1))
         _rand_pw=$(_um_gen_password 12)
-        _um_p '  🎲 새로 생성된 비밀번호: \033[1;32m%s\033[0m  — 이 값으로 진행할까요? [1=적용 / 3=재생성 / 0=취소]: ' "$_rand_pw"
+        _rand_pw2=$(_um_gen_password_ppass "$_regen_cnt")
+        _um_p '  🎲 재생성 — [1] \033[1;32m%s\033[0m | [2] \033[1;36m%s\033[0m  [1=랜덤1 / 2=랜덤2 / 4=재생성 / 0=취소]: ' "$_rand_pw" "$_rand_pw2"
         IFS= read -r _sel </dev/tty
         [ -z "$_sel" ] && _sel="1"
     done
@@ -14610,7 +14629,8 @@ _um_reset_password() {
     local _new_pw=""
     case "$_sel" in
         1) _new_pw="$_rand_pw" ;;
-        2)
+        2) _new_pw="$_rand_pw2" ;;
+        3)
             _um_p '새 비밀번호 입력: '
             IFS= read -r _new_pw </dev/tty
             if [ -z "$_new_pw" ]; then
