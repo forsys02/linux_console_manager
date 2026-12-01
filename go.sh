@@ -10653,8 +10653,8 @@ logsfff() { for i in $(declare -F | awk '{print $3}' | grep log | grep -v dialog
 logs() { log=$(find /var/log/ -maxdepth 1 -mtime -1 -type f -name '*.log' | sort | pipemenu) && logview $log; }
 logsf() { log=$(find /var/log/ -maxdepth 1 -mtime -1 -type f -name '*.log' | sort | pipemenu) && logview $log f; }
 
-# 활성화된 서비스 목록에서 선택
-ss() { systemctl status $(systemctl list-unit-files --type=service | grep enabled | awk -F'.service' '{print $1}' | pipemenu1); }
+# 활성화된 서비스 목록에서 선택 (리눅스 ss 명령어 충돌 방지를 위해 sst 사용)
+sst() { systemctl status $(systemctl list-unit-files --type=service | grep enabled | awk -F'.service' '{print $1}' | pipemenu1); }
 ssg() {
     [ -z "$1" ] && echo "Usage: ssg <keyword>" && return 1
     systemctl status $(systemctl list-unit-files --type=service | grep "$1" | awk -F'.service' '{print $1}')
