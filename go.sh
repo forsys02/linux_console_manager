@@ -25978,6 +25978,20 @@ _lg_sort_by_sev() {
     _LG_TOTAL="$_k"
 }
 
+_lg_list_fdtop() {
+    local _pdir _pid _fdc _comm _usr
+    for _pdir in /proc/[0-9]*; do
+        [ -d "$_pdir/fd" ] || continue
+        _pid="${_pdir##*/}"
+        _fdc=$(ls -1 "$_pdir/fd" 2>/dev/null | wc -l | tr -d ' \r\n')
+        case "$_fdc" in ''|*[!0-9]*) continue ;; esac
+        _comm=$(cat "$_pdir/comm" 2>/dev/null | tr -d '\r\n')
+        [ -z "$_comm" ] && _comm=$(ps -p "$_pid" -o comm= 2>/dev/null | tr -d '\r\n')
+        _usr=$(ps -p "$_pid" -o user= 2>/dev/null | tr -d '\r\n')
+        printf '%s|%s|%s|%s\n' "$_fdc" "$_pid" "${_comm:--}" "${_usr:--}"
+    done | sort -t'|' -k1,1nr | head -n 30
+}
+
 _lg_load_tab() {
     _LG_IDS=()
     _LG_NAMES=()
@@ -26144,25 +26158,14 @@ _lg_load_tab() {
                     ;;
 
                 fdtop)
-                    local _pdir _fdc
+                    local _fdc
                     while IFS='|' read -r _fdc _pid _comm _usr; do
                         [ -z "$_pid" ] && continue
                         _st="ok"
                         [ "$_fdc" -ge 500 ] && _st="warn"
                         [ "$_fdc" -ge 2000 ] && _st="crit"
                         _lg_add_row "fd:${_pid}" "${_comm} (PID:${_pid})" "$_st" "FD:${_fdc}" "USER:${_usr}  (Enter:상세 K:종료)" "pid|${_pid}|${_comm}|FD:${_fdc}"
-                    done < <(
-                        for _pdir in /proc/[0-9]*; do
-                            [ -d "$_pdir/fd" ] || continue
-                            _pid="${_pdir##*/}"
-                            _fdc=$(ls -1 "$_pdir/fd" 2>/dev/null | wc -l | tr -d ' \r\n')
-                            case "$_fdc" in ''|*[!0-9]*) continue ;; esac
-                            _comm=$(cat "$_pdir/comm" 2>/dev/null | tr -d '\r\n')
-                            [ -z "$_comm" ] && _comm=$(ps -p "$_pid" -o comm= 2>/dev/null | tr -d ' \r\n')
-                            _usr=$(ps -p "$_pid" -o user= 2>/dev/null | tr -d ' \r\n')
-                            printf '%s|%s|%s|%s\n' "$_fdc" "$_pid" "${_comm:--}" "${_usr:--}"
-                        done | sort -t'|' -k1,1nr | head -n 30
-                    )
+                    done < <(_lg_list_fdtop)
                     ;;
 
                 dir)
