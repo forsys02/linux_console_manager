@@ -11797,8 +11797,8 @@ _dm_render_row() {
     esac
 
     if [ "$is_cur" = "1" ]; then
-        printf '\033[1;33m%s\033[0m%s %s %s%s\033[0m \033[7m %-24.24s \033[0m %-8.8s %s %s\033[K\n' \
-            "$_DM_S_CUR" "$mod_mk" "$b_tag" "$r_col" "$r_sym" "$nm" "$rn" "$rk_tag" "$ds"
+        printf "${_TUI_SEL_BG} %s%s %s %s %-24.24s  %-8.8s %s %s\033[K${_TUI_RST}\n" \
+            "$_DM_S_CUR" "$mod_mk" "$b_tag" "$r_sym" "$nm" "$rn" "$rk_tag" "$ds"
     else
         printf ' %s %s %s%s\033[0m  %-24.24s  %-8.8s %s %s\033[K\n' \
             "$mod_mk" "$b_tag" "$r_col" "$r_sym" "$nm" "$rn" "$rk_tag" "$ds"
@@ -11855,11 +11855,11 @@ _dm_render_full_body() {
     esac
 
     printf '\033[H'
-    printf '\033[1;36m* 통합 서버 데몬 관리 [dms]\033[0m  \033[0;37mOS: %s (%s)\033[0m  필터:\033[1;33m%s\033[0m (%d/%d)  \033[1;37mP.%d/%d\033[0m' \
+    printf "${_TUI_HDR_ACC} ◈ Daemon & Service Manager [dms] ${_TUI_HDR_BG}  OS: %s (%s)  ${_TUI_HDR_DIM}필터:${_TUI_HDR_WARN}%s${_TUI_HDR_DIM} (%d/%d)  P.%d/%d" \
         "$_DM_OS" "$_DM_INIT" "$flabel" "$_DM_VCNT" "$_DM_TOTAL" "$cur_pg" "$tot_pg"
-    [ -n "$_DM_SEARCH" ] && printf '  검색:\033[1;35m/%s\033[0m' "$_DM_SEARCH"
-    [ "${_DM_CHG_CNT:-0}" -gt 0 ] && printf '  \033[1;33m[변경:%d건 u/U원복]\033[0m' "$_DM_CHG_CNT"
-    printf '\033[K\n\033[0;34m%s\033[0m\033[K\n' "$_DM_HLINE"
+    [ -n "$_DM_SEARCH" ] && printf "  검색:${_TUI_HDR_WARN}/%s${_TUI_HDR_DIM}" "$_DM_SEARCH"
+    [ "${_DM_CHG_CNT:-0}" -gt 0 ] && printf "  ${_TUI_HDR_WARN}[변경:%d건 u/U원복]${_TUI_HDR_DIM}" "$_DM_CHG_CNT"
+    printf "\033[K${_TUI_RST}\n${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_DM_HLINE"
 
     local r=0 vidx
     if [ "$_DM_VCNT" -eq 0 ]; then
@@ -11950,6 +11950,7 @@ _dm_render() {
 
 # 메인 진입 함수: dms [초기검색어]
 dms() {
+    _tui_theme_init
     _dm_detect_env
     if [ "$_DM_INIT" = "unknown" ]; then
         _dm_p '❌ 지원하는 init 시스템(systemd / chkconfig / init.d)을 찾지 못했습니다.\n'
@@ -13410,10 +13411,10 @@ _pm_render_row() {
     [ "${#ds}" -gt "$max_d" ] && ds="${ds:0:$((max_d - 2))}.."
 
     if [ "$is_cur" = "1" ]; then
-        printf '\033[1;33m%s\033[0m %s \033[7m %-26.26s \033[0m \033[0;36m%-18.18s\033[0m %s\033[K\n' \
+        printf "${_TUI_SEL_BG} %s %s %-26.26s  %-18.18s %s\033[K${_TUI_RST}\n" \
             "$_PM_S_CUR" "$s_tag" "$nm" "$vr" "$ds"
     else
-        printf '  %s  %-26.26s  \033[0;36m%-18.18s\033[0m %s\033[K\n' \
+        printf "  %s  %-26.26s  ${_TUI_INFO}%-18.18s${_TUI_RST} %s\033[K\n" \
             "$s_tag" "$nm" "$vr" "$ds"
     fi
 }
@@ -13480,10 +13481,10 @@ _pm_render_full_body() {
     esac
 
     printf '\033[H'
-    printf '\033[1;36m* 통합 서버 패키지 관리 [pms]\033[0m  \033[0;37mOS: %s (%s)\033[0m  모드:\033[1;33m%s%s\033[0m (%d/%d)  \033[1;37mP.%d/%d\033[0m' \
+    printf "${_TUI_HDR_ACC} ◈ Package & Repo Manager [pms] ${_TUI_HDR_BG}  OS: %s (%s)  ${_TUI_HDR_DIM}모드:${_TUI_HDR_WARN}%s%s${_TUI_HDR_DIM} (%d/%d)  P.%d/%d" \
         "$_PM_OS" "$_PM_MGR" "$mlabel" "$flabel" "$_PM_VCNT" "$_PM_TOTAL" "$cur_pg" "$tot_pg"
-    [ -n "$_PM_SEARCH" ] && printf '  검색:\033[1;35m/%s\033[0m' "$_PM_SEARCH"
-    printf '\033[K\n\033[0;34m%s\033[0m\033[K\n' "$_PM_HLINE"
+    [ -n "$_PM_SEARCH" ] && printf "  검색:${_TUI_HDR_WARN}/%s${_TUI_HDR_DIM}" "$_PM_SEARCH"
+    printf "\033[K${_TUI_RST}\n${_TUI_DIV}%s${_TUI_RST}\033[K\n" "$_PM_HLINE"
 
     local r=0 vidx
     if [ "$_PM_VCNT" -eq 0 ]; then
@@ -13602,6 +13603,7 @@ _pm_switch_mode() {
 
 # 메인 진입 함수: pms [초기검색어]
 pms() {
+    _tui_theme_init
     _pm_detect_env
     if [ "$_PM_MGR" = "unknown" ]; then
         _pm_p '❌ 지원하는 패키지 매니저(dnf/yum/apt/pacman/apk/zypper/pkg/rpm/dpkg/pkginfo)를 찾지 못했습니다.\n'
@@ -15283,7 +15285,7 @@ _um_render_row() {
 
     if [ "$_UM_COLS" -ge 124 ]; then
         if [ "$is_cur" -eq 1 ]; then
-            printf '\033[1;37;44m %s %-15.15s %-7s %5s %-4s %-2s %-6.6s %-10.10s %-20.20s %-24.24s %-26.26s\033[0m\033[K\n' \
+            printf "${_TUI_SEL_BG} %s %-15.15s %-7s %5s %-4s %-2s %-6.6s %-10.10s %-20.20s %-24.24s %-26.26s\033[K${_TUI_RST}\n" \
                 "$cur_mark" "$nm" "$st_txt" "$uid" "$htag" "$db" "$sh_short" "$memo_disp" "$hom_disp" "$dom_disp" "$eml_disp"
         else
             printf ' %s \033[1;37m%-15.15s\033[0m %b%-7s\033[0m \033[0;37m%5s\033[0m %b%-4s\033[0m %b%-2s\033[0m \033[0;37m%-6.6s\033[0m \033[0;35m%-10.10s\033[0m \033[0;36m%-20.20s\033[0m \033[1;33m%-24.24s\033[0m \033[0;37m%-26.26s\033[0m\033[K\n' \
@@ -15291,7 +15293,7 @@ _um_render_row() {
         fi
     elif [ "$_UM_COLS" -ge 98 ]; then
         if [ "$is_cur" -eq 1 ]; then
-            printf '\033[1;37;44m %s %-15.15s %-7s %5s %-4s %-2s %-6.6s %-10.10s %-20.20s %-24.24s\033[0m\033[K\n' \
+            printf "${_TUI_SEL_BG} %s %-15.15s %-7s %5s %-4s %-2s %-6.6s %-10.10s %-20.20s %-24.24s\033[K${_TUI_RST}\n" \
                 "$cur_mark" "$nm" "$st_txt" "$uid" "$htag" "$db" "$sh_short" "$memo_disp" "$hom_disp" "$dom_disp"
         else
             printf ' %s \033[1;37m%-15.15s\033[0m %b%-7s\033[0m \033[0;37m%5s\033[0m %b%-4s\033[0m %b%-2s\033[0m \033[0;37m%-6.6s\033[0m \033[0;35m%-10.10s\033[0m \033[0;36m%-20.20s\033[0m \033[1;33m%-24.24s\033[0m\033[K\n' \
@@ -15374,18 +15376,18 @@ _um_render_full_body() {
     [ "$_UM_HOSTING" -eq 1 ] && hbadge=" \033[1;32m[Hosting]\033[0m"
 
     printf '\033[H'
-    printf '\033[1;36m* 통합 사용자 관리 [ums]\033[0m%b  \033[0;37mOS: %s\033[0m  필터:\033[1;33m%s\033[0m (%d/%d)  \033[1;37mP.%d/%d\033[0m' \
+    printf "${_TUI_HDR_ACC} ◈ User & Hosting Account [ums] ${_TUI_HDR_BG}%b  OS: %s  ${_TUI_HDR_DIM}필터:${_TUI_HDR_WARN}%s${_TUI_HDR_DIM} (%d/%d)  P.%d/%d" \
         "$hbadge" "$_UM_OS" "$flabel" "$_UM_VCNT" "$_UM_TOTAL" "$cur_pg" "$tot_pg"
-    [ -n "$_UM_SEARCH" ] && printf '  검색:\033[1;35m/%s\033[0m' "$_UM_SEARCH"
-    printf '\033[K\n'
+    [ -n "$_UM_SEARCH" ] && printf "  검색:${_TUI_HDR_WARN}/%s${_TUI_HDR_DIM}" "$_UM_SEARCH"
+    printf "\033[K${_TUI_RST}\n"
     if [ "$_UM_COLS" -ge 124 ]; then
-        printf '\033[0;36m   %-15s %-7s %5s %-4s %-2s %-6s %-10s %-20s %-24s %-26s\033[0m\033[K\n' \
+        printf "${_TUI_COL_HDR}   %-15s %-7s %5s %-4s %-2s %-6s %-10s %-20s %-24s %-26s${_TUI_RST}\033[K\n" \
             "ACCOUNT" "STATE" "UID" "HOME" "DB" "SHELL" "MEMO" "HOME_DIR" "DOMAIN" "EMAIL"
     elif [ "$_UM_COLS" -ge 98 ]; then
-        printf '\033[0;36m   %-15s %-7s %5s %-4s %-2s %-6s %-10s %-20s %-24s\033[0m\033[K\n' \
+        printf "${_TUI_COL_HDR}   %-15s %-7s %5s %-4s %-2s %-6s %-10s %-20s %-24s${_TUI_RST}\033[K\n" \
             "ACCOUNT" "STATE" "UID" "HOME" "DB" "SHELL" "MEMO" "HOME_DIR" "DOMAIN"
     else
-        printf '\033[0;36m   %-14s %-7s %5s %-4s %-2s %-6s %-10s %-18s\033[0m\033[K\n' \
+        printf "${_TUI_COL_HDR}   %-14s %-7s %5s %-4s %-2s %-6s %-10s %-18s${_TUI_RST}\033[K\n" \
             "ACCOUNT" "STATE" "UID" "HOME" "DB" "SHELL" "MEMO" "HOME_DIR"
     fi
     printf '\033[0;34m%s\033[0m\033[K\n' "$_UM_HLINE"
@@ -15464,6 +15466,7 @@ _um_render() {
 
 # 메인 진입 함수: ums [초기검색어]
 ums() {
+    _tui_theme_init
     _um_detect_env
 
     _UM_FILTER="users"
@@ -15652,6 +15655,73 @@ ums() {
 # ==============================================================================
 # 공용 TUI 비동기 탭 백그라운드 로더 & 즉시 탈출 유틸리티 (dkms / pxms 공용)
 # - 탭 전환 후 로딩 중에도 방향키(←/→)·Tab·1~6·r·q 입력 시 진행 중 작업 즉시 중단 후 탈출
+# ==============================================================================
+# 공통 TUI 모던 ANSI 테마 엔진 (Midnight Slate / Ocean 256-color + 16-color 폴백)
+# - 모든 Unified TUI(tms/nms/dms/pms/ums/dkms/pxms)가 통일된 헤더·탭·커서·상태 색상을 공유
+# - Bash 2.x/3.x+ 완벽 호환 (연관배열 미사용)
+# ==============================================================================
+
+_tui_theme_init() {
+    local _is256=0
+    case "${COLORTERM:-}" in
+        truecolor|24bit) _is256=1 ;;
+        *)
+            case "${TERM:-}" in
+                *256color*|*truecolor*|*direct*|xterm*|screen*|tmux*|alacritty|kitty|wezterm|foot*)
+                    _is256=1 ;;
+            esac
+            ;;
+    esac
+
+    _TUI_IS256="$_is256"
+    _TUI_RST='\033[0m'
+    if [ "$_is256" = "1" ]; then
+        _TUI_HDR_BG='\033[48;5;236;38;5;255m'
+        _TUI_HDR_ACC='\033[48;5;236;1;38;5;81m'
+        _TUI_HDR_DIM='\033[48;5;236;38;5;249m'
+        _TUI_HDR_OK='\033[48;5;236;1;38;5;114m'
+        _TUI_HDR_WARN='\033[48;5;236;1;38;5;221m'
+        _TUI_HDR_ERR='\033[48;5;236;1;38;5;203m'
+        _TUI_TAB_ON='\033[48;5;31;1;38;5;255m'
+        _TUI_TAB_OFF='\033[48;5;235;38;5;250m'
+        _TUI_DIV='\033[38;5;240m'
+        _TUI_COL_HDR='\033[1;38;5;117m'
+        _TUI_SEL_BG='\033[48;5;24;1;38;5;255m'
+        _TUI_SEL_OK='\033[48;5;24;1;38;5;120m'
+        _TUI_RUN_ROW='\033[48;5;22;38;5;255m'
+        _TUI_OK='\033[1;38;5;114m'
+        _TUI_WARN='\033[1;38;5;221m'
+        _TUI_ERR='\033[1;38;5;203m'
+        _TUI_INFO='\033[38;5;81m'
+        _TUI_MAG='\033[38;5;183m'
+        _TUI_DIM='\033[38;5;245m'
+        _TUI_KEY='\033[1;38;5;222m'
+        _TUI_MSG='\033[1;38;5;114m'
+    else
+        _TUI_HDR_BG='\033[44;1;37m'
+        _TUI_HDR_ACC='\033[44;1;36m'
+        _TUI_HDR_DIM='\033[44;0;37m'
+        _TUI_HDR_OK='\033[44;1;32m'
+        _TUI_HDR_WARN='\033[44;1;33m'
+        _TUI_HDR_ERR='\033[44;1;31m'
+        _TUI_TAB_ON='\033[46;1;30m'
+        _TUI_TAB_OFF='\033[0;37m'
+        _TUI_DIV='\033[0;36m'
+        _TUI_COL_HDR='\033[1;37m'
+        _TUI_SEL_BG='\033[44;1;37m'
+        _TUI_SEL_OK='\033[44;1;92m'
+        _TUI_RUN_ROW='\033[42;1;37m'
+        _TUI_OK='\033[1;32m'
+        _TUI_WARN='\033[1;33m'
+        _TUI_ERR='\033[1;31m'
+        _TUI_INFO='\033[0;36m'
+        _TUI_MAG='\033[0;35m'
+        _TUI_DIM='\033[0;37m'
+        _TUI_KEY='\033[1;33m'
+        _TUI_MSG='\033[1;32m'
+    fi
+}
+
 # - interactive shell 의 [1]+ Terminated 출력 억제를 위해 백그라운드 제어 구간에 set +m 적용
 # ==============================================================================
 
@@ -15747,6 +15817,7 @@ _dk_pause() {
 }
 
 _dk_detect_env() {
+    _tui_theme_init
     _DK_ENC="utf8"
     _DK_VER="N/A"
     _DK_COMPOSE_BIN=""
@@ -16036,19 +16107,19 @@ _dk_render_row() {
     local _mark=" " _bg="" _rst='\033[0m' _ico _iclr
 
     case "$_st" in
-        running)  _ico="●"; _iclr='\033[1;32m' ;;
-        paused)   _ico="◐"; _iclr='\033[1;33m' ;;
-        dangling) _ico="⚠"; _iclr='\033[1;33m' ;;
-        local)    _ico="○"; _iclr='\033[0;36m' ;;
-        tool)     _ico="▸"; _iclr='\033[1;36m' ;;
-        image|volume|network) _ico="◆"; _iclr='\033[1;36m' ;;
-        *)        _ico="○"; _iclr='\033[1;31m' ;;
+        running)  _ico="●"; _iclr="$_TUI_OK" ;;
+        paused)   _ico="◐"; _iclr="$_TUI_WARN" ;;
+        dangling) _ico="⚠"; _iclr="$_TUI_WARN" ;;
+        local)    _ico="○"; _iclr="$_TUI_INFO" ;;
+        tool)     _ico="▸"; _iclr="$_TUI_INFO" ;;
+        image|volume|network) _ico="◆"; _iclr="$_TUI_INFO" ;;
+        *)        _ico="○"; _iclr="$_TUI_ERR" ;;
     esac
 
     if [ "$_is_cur" = "1" ]; then
         _mark="▶"
-        _bg='\033[44;1;37m'
-        _iclr='\033[44;1;33m'
+        [ "$_st" = "running" ] && _bg="$_TUI_SEL_OK" || _bg="$_TUI_SEL_BG"
+        _iclr="$_bg"
     fi
 
     # Truncate for clean column alignment
@@ -16078,8 +16149,8 @@ _dk_render_full() {
     fi
 
     printf '\033[H'
-    # Line 1: Header
-    _dk_p '\033[1;36m◈ Docker & Compose Studio [dkms]\033[0m  \033[1;37m%s\033[0m  Docker:%s  Compose:%s  \033[1;32mRun:%s\033[0m/\033[1;31mStop:%s\033[0m Img:%s Vol:%s Net:%s\033[K\n' \
+    # Line 1: Full-width Slate Header Banner
+    _dk_p "${_TUI_HDR_ACC} ◈ Docker & Compose Studio [dkms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}Docker:%s  Compose:%s  ${_TUI_HDR_OK}Run:%s${_TUI_HDR_DIM}/${_TUI_HDR_ERR}Stop:%s${_TUI_HDR_DIM}  Img:%s Vol:%s Net:%s\033[K${_TUI_RST}\n" \
         "$_DK_HOST" "$_DK_VER" "$_DK_COMPOSE_VER" "$_DK_CNT_RUN" "$_DK_CNT_STOP" "$_DK_CNT_IMG" "$_DK_CNT_VOL" "$_DK_CNT_NET"
 
     # Line 2: Tab Bar
@@ -16095,31 +16166,31 @@ _dk_render_full() {
             7) _tlbl="7:Tools(25)" ;;
         esac
         if [ "$_t" = "$_DK_TAB" ]; then
-            _tbar="${_tbar}\033[46;1;30m [${_tlbl}] \033[0m "
+            _tbar="${_tbar}${_TUI_TAB_ON} [${_tlbl}] ${_TUI_RST} "
         else
-            _tbar="${_tbar}\033[0;37m ${_tlbl} \033[0m "
+            _tbar="${_tbar}${_TUI_TAB_OFF} ${_tlbl} ${_TUI_RST} "
         fi
     done
     _dk_p "${_tbar}\033[K\n"
 
     # Line 3: Divider + Search / Loading status
     if [ "${_DK_LOADING:-0}" = "1" ]; then
-        _dk_p '\033[0;36m──────────────────────────────────────────────────────────────────────\033[0m \033[1;33m(데이터 불러오는 중...)\033[0m\033[K\n'
+        _dk_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}(데이터 불러오는 중...)${_TUI_RST} ${_TUI_DIV}────────────────────────────────────────────────${_TUI_RST}\033[K\n"
     elif [ -n "$_DK_SEARCH" ]; then
-        _dk_p '\033[0;36m──────────────────────────────────────────────────────────────────────\033[0m \033[1;33m[검색: %s (%d건)]\033[0m\033[K\n' "$_DK_SEARCH" "$_DK_VCNT"
+        _dk_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}──────────────────────────────────────────${_TUI_RST}\033[K\n" "$_DK_SEARCH" "$_DK_VCNT"
     else
-        _dk_p '\033[0;36m──────────────────────────────────────────────────────────────────────\033[0m (%d건)\033[K\n' "$_DK_VCNT"
+        _dk_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_DIM}(%d건)${_TUI_RST} ${_TUI_DIV}────────────────────────────────────────────────────────${_TUI_RST}\033[K\n" "$_DK_VCNT"
     fi
 
     # Line 4: Column Header
     case "$_DK_TAB" in
-        1) _dk_p '\033[1;37m     %-24s  %-26s  %s\033[0m\033[K\n' "NAME" "STATUS" "IMAGE" ;;
-        2) _dk_p '\033[1;37m     %-24s  %-26s  %s\033[0m\033[K\n' "STACK (PROJECT)" "STATUS" "COMPOSE DIR" ;;
-        3) _dk_p '\033[1;37m     %-24s  %-26s  %s\033[0m\033[K\n' "REPOSITORY:TAG" "SIZE" "CREATED" ;;
-        4) _dk_p '\033[1;37m     %-24s  %-26s  %s\033[0m\033[K\n' "VOLUME NAME" "DRIVER" "MOUNTPOINT" ;;
-        5) _dk_p '\033[1;37m     %-24s  %-26s  %s\033[0m\033[K\n' "NETWORK NAME" "DRIVER/SCOPE" "NETWORK ID" ;;
-        6) _dk_p '\033[1;37m     %-24s  %-26s  %s\033[0m\033[K\n' "CONTAINER (LIVE)" "CPU / MEM" "NET / BLOCK IO" ;;
-        7) _dk_p '\033[1;37m     %-24s  %-26s  %s\033[0m\033[K\n' "[KEY] MENU NAME" "CATEGORY" "DESCRIPTION" ;;
+        1) _dk_p "${_TUI_COL_HDR}     %-24s  %-26s  %s${_TUI_RST}\033[K\n" "NAME" "STATUS" "IMAGE" ;;
+        2) _dk_p "${_TUI_COL_HDR}     %-24s  %-26s  %s${_TUI_RST}\033[K\n" "STACK (PROJECT)" "STATUS" "COMPOSE DIR" ;;
+        3) _dk_p "${_TUI_COL_HDR}     %-24s  %-26s  %s${_TUI_RST}\033[K\n" "REPOSITORY:TAG" "SIZE" "CREATED" ;;
+        4) _dk_p "${_TUI_COL_HDR}     %-24s  %-26s  %s${_TUI_RST}\033[K\n" "VOLUME NAME" "DRIVER" "MOUNTPOINT" ;;
+        5) _dk_p "${_TUI_COL_HDR}     %-24s  %-26s  %s${_TUI_RST}\033[K\n" "NETWORK NAME" "DRIVER/SCOPE" "NETWORK ID" ;;
+        6) _dk_p "${_TUI_COL_HDR}     %-24s  %-26s  %s${_TUI_RST}\033[K\n" "CONTAINER (LIVE)" "CPU / MEM" "NET / BLOCK IO" ;;
+        7) _dk_p "${_TUI_COL_HDR}     %-24s  %-26s  %s${_TUI_RST}\033[K\n" "[KEY] MENU NAME" "CATEGORY" "DESCRIPTION" ;;
     esac
 
     # Lines 5..(5+PAGE-1): List rows
@@ -18580,27 +18651,18 @@ _px_pause() {
 }
 
 _px_detect_env() {
+    _tui_theme_init
     _PX_ENC="utf8"
     _PX_NODE=""
     _PX_PVE_VER="N/A"
     _PX_HAS_JQ=0
     _PX_HAS_PVESH=0
-    _PX_RUN_BG='\033[42;1;37m'
+    _PX_RUN_BG="$_TUI_OK"
 
     local _loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
     case "$_loc" in
         *[Ee][Uu][Cc]*[Kk][Rr]*|*[Kk][Oo]_[Kk][Rr]|ko)
             command -v iconv >/dev/null 2>&1 && _PX_ENC="euckr" ;;
-    esac
-
-    case "${COLORTERM:-}" in
-        truecolor|24bit) _PX_RUN_BG='\033[48;5;22;1;97m' ;;
-        *)
-            case "${TERM:-}" in
-                *256color*|*truecolor*|*direct*|alacritty|kitty|xterm-kitty|wezterm|foot*)
-                    _PX_RUN_BG='\033[48;5;22;1;97m' ;;
-            esac
-            ;;
     esac
 
     if ! command -v pvesh >/dev/null 2>&1 && ! command -v qm >/dev/null 2>&1 && ! command -v pct >/dev/null 2>&1; then
@@ -19006,11 +19068,11 @@ _px_render_row() {
     if [ "$_is_cur" = "1" ]; then
         _mark="▶"
         if [ "$_st" = "running" ]; then
-            _bg='\033[44;1;92m'
-            _iclr='\033[44;1;92m'
+            _bg="$_TUI_SEL_OK"
+            _iclr="$_TUI_SEL_OK"
         else
-            _bg='\033[44;1;37m'
-            _iclr='\033[44;1;33m'
+            _bg="$_TUI_SEL_BG"
+            _iclr="$_TUI_SEL_BG"
         fi
     fi
 
@@ -19040,8 +19102,8 @@ _px_render_full() {
     fi
 
     printf '\033[H'
-    # Line 1: Header
-    _px_p '\033[1;36m◈ Proxmox VM & CT Studio [pxms]\033[0m  \033[1;37m%s\033[0m  PVE:%s  \033[1;32mRun:%s\033[0m/\033[1;31mStop:%s\033[0m  VM:%s CT:%s  Load:%s MEM:%s\033[K\n' \
+    # Line 1: Full-width Slate Header Banner
+    _px_p "${_TUI_HDR_ACC} ◈ Proxmox VM & CT Studio [pxms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}PVE:%s  ${_TUI_HDR_OK}Run:%s${_TUI_HDR_DIM}/${_TUI_HDR_ERR}Stop:%s${_TUI_HDR_DIM}  VM:%s CT:%s  Load:%s MEM:%s\033[K${_TUI_RST}\n" \
         "$_PX_NODE" "$_PX_PVE_VER" "$_PX_CNT_RUN" "$_PX_CNT_STOP" "$_PX_CNT_VM" "$_PX_CNT_CT" "$_PX_LOAD" "$_PX_MEM_PCT"
 
     # Line 2: Tab Bar
@@ -19056,30 +19118,30 @@ _px_render_full() {
             6) _tlbl="6:Tools(36)" ;;
         esac
         if [ "$_t" = "$_PX_TAB" ]; then
-            _tbar="${_tbar}\033[46;1;30m [${_tlbl}] \033[0m "
+            _tbar="${_tbar}${_TUI_TAB_ON} [${_tlbl}] ${_TUI_RST} "
         else
-            _tbar="${_tbar}\033[0;37m ${_tlbl} \033[0m "
+            _tbar="${_tbar}${_TUI_TAB_OFF} ${_tlbl} ${_TUI_RST} "
         fi
     done
     _px_p "${_tbar}\033[K\n"
 
     # Line 3: Divider + Search / Loading status
     if [ "${_PX_LOADING:-0}" = "1" ]; then
-        _px_p '\033[0;36m──────\033[0m \033[1;33m(데이터 불러오는 중...)\033[0m \033[0;36m────────────────────────────────────────────────\033[0m\033[K\n'
+        _px_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}(데이터 불러오는 중...)${_TUI_RST} ${_TUI_DIV}────────────────────────────────────────────────${_TUI_RST}\033[K\n"
     elif [ -n "$_PX_SEARCH" ]; then
-        _px_p '\033[0;36m──────\033[0m \033[1;33m[검색: %s (%d건)]\033[0m \033[0;36m──────────────────────────────────────────\033[0m\033[K\n' "$_PX_SEARCH" "$_PX_VCNT"
+        _px_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}──────────────────────────────────────────${_TUI_RST}\033[K\n" "$_PX_SEARCH" "$_PX_VCNT"
     else
-        _px_p '\033[0;36m──────\033[0m \033[1;37m(%d건)\033[0m \033[0;36m────────────────────────────────────────────────────────\033[0m\033[K\n' "$_PX_VCNT"
+        _px_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_DIM}(%d건)${_TUI_RST} ${_TUI_DIV}────────────────────────────────────────────────────────${_TUI_RST}\033[K\n" "$_PX_VCNT"
     fi
 
     # Line 4: Column Header
     case "$_PX_TAB" in
-        1) _px_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "TYPE/ID NAME" "STATUS" "RESOURCES / NODE" ;;
-        2) _px_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "TYPE/ID  SNAPSHOT" "CREATED" "DESCRIPTION" ;;
-        3) _px_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "BACKUP ARCHIVE" "VMID / SIZE" "STORAGE (FMT)" ;;
-        4) _px_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "STORAGE NAME" "TYPE / USE%" "CAPACITY" ;;
-        5) _px_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "TASK TYPE / TARGET" "STATUS" "START TIME (USER)" ;;
-        6) _px_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "[KEY] MENU NAME" "CATEGORY" "DESCRIPTION" ;;
+        1) _px_p "${_TUI_COL_HDR}      %-30s  %-20s  %s${_TUI_RST}\033[K\n" "TYPE/ID NAME" "STATUS" "RESOURCES / NODE" ;;
+        2) _px_p "${_TUI_COL_HDR}      %-30s  %-20s  %s${_TUI_RST}\033[K\n" "TYPE/ID  SNAPSHOT" "CREATED" "DESCRIPTION" ;;
+        3) _px_p "${_TUI_COL_HDR}      %-30s  %-20s  %s${_TUI_RST}\033[K\n" "BACKUP ARCHIVE" "VMID / SIZE" "STORAGE (FMT)" ;;
+        4) _px_p "${_TUI_COL_HDR}      %-30s  %-20s  %s${_TUI_RST}\033[K\n" "STORAGE NAME" "TYPE / USE%" "CAPACITY" ;;
+        5) _px_p "${_TUI_COL_HDR}      %-30s  %-20s  %s${_TUI_RST}\033[K\n" "TASK TYPE / TARGET" "STATUS" "START TIME (USER)" ;;
+        6) _px_p "${_TUI_COL_HDR}      %-30s  %-20s  %s${_TUI_RST}\033[K\n" "[KEY] MENU NAME" "CATEGORY" "DESCRIPTION" ;;
     esac
 
     # Lines 5..(5+PAGE-1): List rows
@@ -21036,25 +21098,16 @@ _nm_pause() {
 }
 
 _nm_detect_env() {
+    _tui_theme_init
     _NM_ENC="utf8"
     _NM_HOST=$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo "host")
-    _NM_RUN_BG='\033[42;1;37m'
+    _NM_RUN_BG="$_TUI_RUN_ROW"
     _NM_PUB_IP="${publicip:-}"
 
     local _loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
     case "$_loc" in
         *[Ee][Uu][Cc]*[Kk][Rr]*|*[Kk][Oo]_[Kk][Rr]|ko)
             command -v iconv >/dev/null 2>&1 && _NM_ENC="euckr" ;;
-    esac
-
-    case "${COLORTERM:-}" in
-        truecolor|24bit) _NM_RUN_BG='\033[48;5;22;1;97m' ;;
-        *)
-            case "${TERM:-}" in
-                *256color*|*truecolor*|*direct*|alacritty|kitty|xterm-kitty|wezterm|foot*)
-                    _NM_RUN_BG='\033[48;5;22;1;97m' ;;
-            esac
-            ;;
     esac
     return 0
 }
@@ -21560,30 +21613,30 @@ _nm_render_row() {
     if [ "$_NM_ENC" = "euckr" ]; then
         _gap="  "
         case "$_st" in
-            up)    _ico="●"; _bg="$_NM_RUN_BG" ;;
-            warn)  _ico="◐"; _bg='\033[1;33m' ;;
-            down)  _ico="○"; _bg='\033[0;31m' ;;
-            cfg)   _ico="◆"; _bg='\033[0;36m' ;;
-            tool)  _ico="▸"; _bg='\033[0;36m' ;;
-            *)     _ico="◇"; _bg='\033[0;37m' ;;
+            up)    _ico="●"; _bg="$_TUI_OK" ;;
+            warn)  _ico="◐"; _bg="$_TUI_WARN" ;;
+            down)  _ico="○"; _bg="$_TUI_ERR" ;;
+            cfg)   _ico="◆"; _bg="$_TUI_INFO" ;;
+            tool)  _ico="▸"; _bg="$_TUI_INFO" ;;
+            *)     _ico="◇"; _bg="$_TUI_DIM" ;;
         esac
     else
         case "$_st" in
-            up)    _ico="🟢"; _bg="$_NM_RUN_BG" ;;
-            warn)  _ico="🟡"; _bg='\033[1;33m' ;;
-            down)  _ico="🔴"; _bg='\033[0;31m' ;;
-            cfg)   _ico="📄"; _bg='\033[0;36m' ;;
-            tool)  _ico="🔧"; _bg='\033[0;36m' ;;
-            *)     _ico="🔹"; _bg='\033[0;37m' ;;
+            up)    _ico="🟢"; _bg="$_TUI_OK" ;;
+            warn)  _ico="🟡"; _bg="$_TUI_WARN" ;;
+            down)  _ico="🔴"; _bg="$_TUI_ERR" ;;
+            cfg)   _ico="📄"; _bg="$_TUI_INFO" ;;
+            tool)  _ico="🔧"; _bg="$_TUI_INFO" ;;
+            *)     _ico="🔹"; _bg="$_TUI_DIM" ;;
         esac
     fi
 
     if [ "$_is_cur" = "1" ]; then
         _mark="▶"
         if [ "$_st" = "up" ]; then
-            _bg='\033[44;1;92m'
+            _bg="$_TUI_SEL_OK"
         else
-            _bg='\033[44;1;37m'
+            _bg="$_TUI_SEL_BG"
         fi
     fi
 
@@ -21613,8 +21666,8 @@ _nm_render_full() {
     fi
 
     printf '\033[H'
-    # Line 1: Header
-    _nm_p '\033[1;36m◈ Network Management Studio [nms]\033[0m  \033[1;37m%s\033[0m  Owner:\033[1;33m%s\033[0m  GW:%s(%s)  Pub:%s  NIC:\033[1;32m%s\033[0m/%s\033[K\n' \
+    # Line 1: Full-width Slate Header Banner
+    _nm_p "${_TUI_HDR_ACC} ◈ Network Management Studio [nms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}Owner:${_TUI_HDR_WARN}%s${_TUI_HDR_DIM}  GW:%s(%s)  Pub:%s  NIC:${_TUI_HDR_OK}%s${_TUI_HDR_DIM}/%s\033[K${_TUI_RST}\n" \
         "$_NM_HOST" "$_NM_OWNER" "$_NM_GW" "$_NM_GW_DEV" "$_NM_PUB_IP" "$_NM_NIC_UP" "$_NM_NIC_TOT"
 
     # Line 2: Tab Bar
@@ -21629,30 +21682,30 @@ _nm_render_full() {
             6) _tlbl="6:AllMenus(20)" ;;
         esac
         if [ "$_t" = "$_NM_TAB" ]; then
-            _tbar="${_tbar}\033[46;1;30m [${_tlbl}] \033[0m "
+            _tbar="${_tbar}${_TUI_TAB_ON} [${_tlbl}] ${_TUI_RST} "
         else
-            _tbar="${_tbar}\033[0;37m ${_tlbl} \033[0m "
+            _tbar="${_tbar}${_TUI_TAB_OFF} ${_tlbl} ${_TUI_RST} "
         fi
     done
     _nm_p "${_tbar}\033[K\n"
 
     # Line 3: Divider + Search / Loading status
     if [ "${_NM_LOADING:-0}" = "1" ]; then
-        _nm_p '\033[0;36m──────\033[0m \033[1;33m(네트워크 정보 불러오는 중...)\033[0m \033[0;36m──────────────────────────────────────────\033[0m\033[K\n'
+        _nm_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}(네트워크 정보 불러오는 중...)${_TUI_RST} ${_TUI_DIV}──────────────────────────────────────────${_TUI_RST}\033[K\n"
     elif [ -n "$_NM_SEARCH" ]; then
-        _nm_p '\033[0;36m──────\033[0m \033[1;33m[검색: %s (%d건)]\033[0m \033[0;36m──────────────────────────────────────────\033[0m\033[K\n' "$_NM_SEARCH" "$_NM_VCNT"
+        _nm_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}──────────────────────────────────────────${_TUI_RST}\033[K\n" "$_NM_SEARCH" "$_NM_VCNT"
     else
-        _nm_p '\033[0;36m──────\033[0m \033[1;37m(%d건)\033[0m \033[0;36m────────────────────────────────────────────────────────\033[0m\033[K\n' "$_NM_VCNT"
+        _nm_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_DIM}(%d건)${_TUI_RST} ${_TUI_DIV}────────────────────────────────────────────────────────${_TUI_RST}\033[K\n" "$_NM_VCNT"
     fi
 
     # Line 4: Column Header
     case "$_NM_TAB" in
-        1) _nm_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "INTERFACE [TYPE]" "STATE / SPEED" "IPv4 / TRAFFIC (RX·TX)" ;;
-        2) _nm_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "TARGET / ENTRY" "DEV / TYPE" "DETAIL" ;;
-        3) _nm_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "CONFIG FILE PATH" "CATEGORY / SIZE" "MODIFIED / PREVIEW" ;;
-        4) _nm_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "TYPE / TARGET" "STATUS / CONNS" "PROCESS / ACTION" ;;
-        5) _nm_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "VPN / SESSION" "IP / TYPE" "STATUS / INFO" ;;
-        6) _nm_p '\033[1;37m      %-30s  %-20s  %s\033[0m\033[K\n' "[KEY] MENU / ACTION" "CATEGORY" "DESCRIPTION" ;;
+        1) _nm_p "${_TUI_COL_HDR}      %-30s  %-20s  %s${_TUI_RST}\033[K\n" "INTERFACE [TYPE]" "STATE / SPEED" "IPv4 / TRAFFIC (RX·TX)" ;;
+        2) _nm_p "${_TUI_COL_HDR}      %-30s  %-20s  %s${_TUI_RST}\033[K\n" "TARGET / ENTRY" "DEV / TYPE" "DETAIL" ;;
+        3) _nm_p "${_TUI_COL_HDR}      %-30s  %-20s  %s${_TUI_RST}\033[K\n" "CONFIG FILE PATH" "CATEGORY / SIZE" "MODIFIED / PREVIEW" ;;
+        4) _nm_p "${_TUI_COL_HDR}      %-30s  %-20s  %s${_TUI_RST}\033[K\n" "TYPE / TARGET" "STATUS / CONNS" "PROCESS / ACTION" ;;
+        5) _nm_p "${_TUI_COL_HDR}      %-30s  %-20s  %s${_TUI_RST}\033[K\n" "VPN / SESSION" "IP / TYPE" "STATUS / INFO" ;;
+        6) _nm_p "${_TUI_COL_HDR}      %-30s  %-20s  %s${_TUI_RST}\033[K\n" "[KEY] MENU / ACTION" "CATEGORY" "DESCRIPTION" ;;
     esac
 
     # Lines 5..(5+PAGE-1): List rows
@@ -21679,17 +21732,17 @@ _nm_render_full() {
     done
 
     # Footer: Tab-specific hotkeys
-    _nm_p '\033[0;36m──────────────────────────────────────────────────────────────────────\033[0m\033[K\n'
+    _nm_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
     case "$_NM_TAB" in
-        1) _nm_p '\033[1;33m[Enter]\033[0m액션메뉴 \033[1;32m[u]\033[0mUP/DOWN \033[1;36m[D]\033[0mDHCP갱신 \033[1;35m[a]\033[0mIP추가/삭제 \033[1;33m[b]\033[0mLED깜빡 \033[1;32m[t]\033[0m트래픽 \033[1;36m[i]\033[0m상세 \033[1;31m[S]\033[0m안전재시작\033[K\n' ;;
-        2) _nm_p '\033[1;33m[Enter/i]\033[0m상세 \033[1;32m[g]\033[0mGW핑 \033[1;36m[p]\033[0mPing \033[1;35m[T]\033[0mTraceroute \033[1;33m[d]\033[0mDNS질의 \033[1;32m[P]\033[0m공인IP갱신 \033[1;36m[o]\033[0m지배자진단 \033[1;37m[e]\033[0mresolv편집\033[K\n' ;;
-        3) _nm_p '\033[1;33m[Enter/e]\033[0m파일편집(vi2) \033[1;36m[v]\033[0m전체일괄편집(vi3) \033[1;37m[i]\033[0m미리보기 \033[1;32m[n]\033[0mnmtui \033[1;31m[S]\033[0m설정적용/안전재시작\033[K\n' ;;
-        4) _nm_p '\033[1;33m[Enter/i]\033[0m상세 \033[1;31m[B]\033[0m선택IP차단 \033[1;32m[U]\033[0mIP차단해제 \033[1;36m[L]\033[0miptables규칙 \033[1;35m[b]\033[0miptables백업 \033[1;33m[s]\033[0m연결통계\033[K\n' ;;
-        5) _nm_p '\033[1;33m[Enter/i]\033[0m상세/Ping \033[1;32m[u]\033[0mTailscale Up \033[1;31m[d]\033[0mDown \033[1;36m[p]\033[0mPeer Ping \033[1;35m[m]\033[0mTailscale서브메뉴[ts]\033[K\n' ;;
-        6) _nm_p '\033[1;33m[Enter]\033[0m선택한 네트워크 서브메뉴/명령 실행 (종료 후 nms 자동 복귀)  \033[1;36m[/]\033[0m키워드검색\033[K\n' ;;
+        1) _nm_p "${_TUI_KEY}[Enter]${_TUI_RST}액션메뉴 ${_TUI_KEY}[u]${_TUI_RST}UP/DOWN ${_TUI_KEY}[D]${_TUI_RST}DHCP갱신 ${_TUI_KEY}[a]${_TUI_RST}IP추가/삭제 ${_TUI_KEY}[b]${_TUI_RST}LED깜빡 ${_TUI_KEY}[t]${_TUI_RST}트래픽 ${_TUI_KEY}[i]${_TUI_RST}상세 ${_TUI_ERR}[S]${_TUI_RST}안전재시작\033[K\n" ;;
+        2) _nm_p "${_TUI_KEY}[Enter/i]${_TUI_RST}상세 ${_TUI_KEY}[g]${_TUI_RST}GW핑 ${_TUI_KEY}[p]${_TUI_RST}Ping ${_TUI_KEY}[T]${_TUI_RST}Traceroute ${_TUI_KEY}[d]${_TUI_RST}DNS질의 ${_TUI_KEY}[P]${_TUI_RST}공인IP갱신 ${_TUI_KEY}[o]${_TUI_RST}지배자진단 ${_TUI_KEY}[e]${_TUI_RST}resolv편집\033[K\n" ;;
+        3) _nm_p "${_TUI_KEY}[Enter/e]${_TUI_RST}파일편집(vi2) ${_TUI_KEY}[v]${_TUI_RST}전체일괄편집(vi3) ${_TUI_KEY}[i]${_TUI_RST}미리보기 ${_TUI_KEY}[n]${_TUI_RST}nmtui ${_TUI_ERR}[S]${_TUI_RST}설정적용/안전재시작\033[K\n" ;;
+        4) _nm_p "${_TUI_KEY}[Enter/i]${_TUI_RST}상세 ${_TUI_ERR}[B]${_TUI_RST}선택IP차단 ${_TUI_OK}[U]${_TUI_RST}IP차단해제 ${_TUI_KEY}[L]${_TUI_RST}iptables규칙 ${_TUI_KEY}[b]${_TUI_RST}iptables백업 ${_TUI_KEY}[s]${_TUI_RST}연결통계\033[K\n" ;;
+        5) _nm_p "${_TUI_KEY}[Enter/i]${_TUI_RST}상세/Ping ${_TUI_OK}[u]${_TUI_RST}Tailscale Up ${_TUI_ERR}[d]${_TUI_RST}Down ${_TUI_KEY}[p]${_TUI_RST}Peer Ping ${_TUI_KEY}[m]${_TUI_RST}Tailscale서브메뉴[ts]\033[K\n" ;;
+        6) _nm_p "${_TUI_KEY}[Enter]${_TUI_RST}선택한 네트워크 서브메뉴/명령 실행 (종료 후 nms 자동 복귀)  ${_TUI_KEY}[/]${_TUI_RST}키워드검색\033[K\n" ;;
     esac
-    _nm_p '\033[0;37m[↑↓]이동 [←→/Tab/1-6]탭전환 [/]검색 [r]새로고침 [?]도움말 [q]종료\033[0m\033[K\n'
-    _nm_p '\033[1;32m%s\033[0m\033[K' "${_NM_MSG:-}"
+    _nm_p "${_TUI_DIM}[↑↓]이동 [←→/Tab/1-6]탭전환 [/]검색 [r]새로고침 [?]도움말 [q]종료${_TUI_RST}\033[K\n"
+    _nm_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_NM_MSG:-}"
     _NM_DIRTY=0
     _NM_PREV_CUR="$_NM_CUR"
     _NM_PREV_TOP="$_NM_TOP"
@@ -22423,6 +22476,348 @@ nms() {
                         esac
                         ;;
                 esac
+                ;;
+        esac
+    done
+
+    tput cnorm 2>/dev/null
+    stty sane 2>/dev/null
+    [ -n "$_old_trap" ] && eval "$_old_trap" || trap - INT
+    printf '\n'
+}
+
+# ==============================================================================
+# 상위 통합 TUI 관리 허브: tms (Unified TUI Control Center)
+# - 모든 Unified TUI 스튜디오(nms/dms/pms/ums/backup_tui/dkms/pxms)를 한 화면에서
+#   실시간 상태 요약과 함께 일괄 선택·실행(종료 후 자동 복귀)하는 마스터 허브
+# - 공통 256색 테마 엔진(_tui_theme_init) 적용, Bash 2.x/3.x+ 및 EUC-KR/UTF-8 호환
+# ==============================================================================
+
+_tm_p() {
+    local _fmt="$1"
+    shift
+    if [ "$_TM_ENC" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
+        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+    else
+        printf "$_fmt" "$@"
+    fi
+}
+
+_tm_detect_env() {
+    _tui_theme_init
+    _TM_ENC="utf8"
+    _TM_HOST=$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo "host")
+    _TM_LOAD=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo "-")
+    _TM_MEM=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{if(t>0 && a>=0) printf "%.0f%%", (t-a)*100/t; else print "-"}' /proc/meminfo 2>/dev/null)
+    [ -z "$_TM_MEM" ] && _TM_MEM="-"
+    _TM_OS=$(awk -F= '/^PRETTY_NAME=/{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || uname -s)
+
+    local _loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
+    case "$_loc" in
+        *[Ee][Uu][Cc]*[Kk][Rr]*|*[Kk][Oo]_[Kk][Rr]|ko)
+            command -v iconv >/dev/null 2>&1 && _TM_ENC="euckr" ;;
+    esac
+}
+
+_tm_load_items() {
+    _TM_KEYS=()
+    _TM_FN=()
+    _TM_NAMES=()
+    _TM_STATE=()
+    _TM_BADGE=()
+    _TM_DESC=()
+    _TM_TOTAL=0
+
+    # 1. Network (nms)
+    local _nic_up=0 _nic_tot=0 _p _n _fl _gw="-"
+    for _p in /sys/class/net/*; do
+        [ -e "$_p" ] || continue
+        _n="${_p##*/}"; [ "$_n" = "lo" ] && continue
+        _nic_tot=$((_nic_tot + 1))
+        _fl=$(cat "$_p/flags" 2>/dev/null || echo 0)
+        [ $(( _fl & 1 )) -ne 0 ] && _nic_up=$((_nic_up + 1))
+    done
+    command -v ip >/dev/null 2>&1 && _gw=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+    [ -z "$_gw" ] && _gw="-"
+    _TM_KEYS[0]="1"; _TM_FN[0]="nms"; _TM_NAMES[0]="Network Management Studio [nms]"; _TM_STATE[0]="ready"
+    _TM_BADGE[0]="NIC:${_nic_up}/${_nic_tot} GW:${_gw}"
+    _TM_DESC[0]="NIC·IP·라우팅·DNS·설정파일·방화벽/DDoS·Tailscale VPN·[n] 20종 통합"
+
+    # 2. Daemon (dms)
+    local _dm_b="sysv/init"
+    if command -v systemctl >/dev/null 2>&1; then
+        local _act _fail
+        _act=$(systemctl list-units --type=service --state=running --no-legend 2>/dev/null | wc -l | tr -d ' ')
+        _fail=$(systemctl list-units --type=service --state=failed --no-legend 2>/dev/null | wc -l | tr -d ' ')
+        _dm_b="Run:${_act} Fail:${_fail}"
+    fi
+    _TM_KEYS[1]="2"; _TM_FN[1]="dms"; _TM_NAMES[1]="Daemon & Service Manager [dms]"; _TM_STATE[1]="ready"
+    _TM_BADGE[1]="$_dm_b"
+    _TM_DESC[1]="CentOS/Debian 공통 서비스 활성토글·실효설정 vi2·역할설명·자동원복"
+
+    # 3. Package (pms)
+    local _pm_b="pkg"
+    if command -v apt-get >/dev/null 2>&1; then _pm_b="apt / dpkg"
+    elif command -v dnf >/dev/null 2>&1; then _pm_b="dnf / rpm"
+    elif command -v yum >/dev/null 2>&1; then _pm_b="yum / rpm"
+    elif command -v pacman >/dev/null 2>&1; then _pm_b="pacman"
+    elif command -v apk >/dev/null 2>&1; then _pm_b="apk"
+    fi
+    _TM_KEYS[2]="3"; _TM_FN[2]="pms"; _TM_NAMES[2]="Package & Repo Manager [pms]"; _TM_STATE[2]="ready"
+    _TM_BADGE[2]="$_pm_b"
+    _TM_DESC[2]="전 배포판 패키지 설치·탐색·삭제·업데이트·파일목록·소스 레포 관리"
+
+    # 4. User (ums)
+    local _um_cnt
+    _um_cnt=$(awk -F: '$3>=500 && $3<65000 {c++} END{print c+0}' /etc/passwd 2>/dev/null)
+    _TM_KEYS[3]="4"; _TM_FN[3]="ums"; _TM_NAMES[3]="User & Hosting Account [ums]"; _TM_STATE[3]="ready"
+    _TM_BADGE[3]="Users:${_um_cnt}"
+    _TM_DESC[3]="계정 Lock/Unlock/Unban·랜덤비번리셋·메일/SMS발송·DB/홈점검·호스팅조치"
+
+    # 5. Backup (backup_tui)
+    local _bk_b="2-Pane Studio"
+    [ -f /etc/backups.cfg ] && _bk_b="backups.cfg OK"
+    _TM_KEYS[4]="5"; _TM_FN[4]="backup_tui"; _TM_NAMES[4]="2-Pane Backup Studio [backup_tui]"; _TM_STATE[4]="ready"
+    _TM_BADGE[4]="$_bk_b"
+    _TM_DESC[4]="좌:로컬백업 / 우:원격백업(rsync/lftp/ncp) 변수입력·명령미리보기·screen"
+
+    # 6. Docker (dkms)
+    local _dk_st="off" _dk_b="미설치"
+    if command -v docker >/dev/null 2>&1; then
+        local _dk_run
+        _dk_run=$(docker ps -q 2>/dev/null | wc -l | tr -d ' ')
+        _dk_st="ready"; _dk_b="Run:${_dk_run} CT"
+    fi
+    _TM_KEYS[5]="6"; _TM_FN[5]="dkms"; _TM_NAMES[5]="Docker & Compose Studio [dkms]"; _TM_STATE[5]="$_dk_st"
+    _TM_BADGE[5]="$_dk_b"
+    _TM_DESC[5]="컨테이너·Compose스택·이미지·볼륨·네트워크·실시간Stats·25종 도구"
+
+    # 7. Proxmox (pxms)
+    local _px_st="off" _px_b="N/A (비PVE)"
+    if command -v pvesh >/dev/null 2>&1 || command -v qm >/dev/null 2>&1 || command -v pct >/dev/null 2>&1; then
+        local _px_v _px_c
+        _px_v=$(qm list 2>/dev/null | awk 'NR>1 && $3=="running"{c++} END{print c+0}')
+        _px_c=$(pct list 2>/dev/null | awk 'NR>1 && $2=="running"{c++} END{print c+0}')
+        _px_st="ready"; _px_b="VM:${_px_v} CT:${_px_c}"
+    fi
+    _TM_KEYS[6]="7"; _TM_FN[6]="pxms"; _TM_NAMES[6]="Proxmox VM & CT Studio [pxms]"; _TM_STATE[6]="$_px_st"
+    _TM_BADGE[6]="$_px_b"
+    _TM_DESC[6]="PVE VM/LXC 제어·스냅샷·백업·스토리지/ISO·노드Task·36종 고급메뉴"
+
+    _TM_TOTAL=7
+}
+
+_tm_build_view() {
+    _TM_VIEW=()
+    _TM_VCNT=0
+    local _i=0 _q _hay
+    _q=$(printf '%s' "$_TM_SEARCH" | tr '[:upper:]' '[:lower:]')
+    while [ "$_i" -lt "$_TM_TOTAL" ]; do
+        if [ -z "$_q" ]; then
+            _TM_VIEW[$_TM_VCNT]="$_i"
+            _TM_VCNT=$((_TM_VCNT + 1))
+        else
+            _hay=$(printf '%s %s %s %s' "${_TM_FN[$_i]}" "${_TM_NAMES[$_i]}" "${_TM_BADGE[$_i]}" "${_TM_DESC[$_i]}" | tr '[:upper:]' '[:lower:]')
+            case "$_hay" in
+                *"$_q"*)
+                    _TM_VIEW[$_TM_VCNT]="$_i"
+                    _TM_VCNT=$((_TM_VCNT + 1))
+                    ;;
+            esac
+        fi
+        _i=$((_i + 1))
+    done
+    [ "$_TM_CUR" -ge "$_TM_VCNT" ] && _TM_CUR=$((_TM_VCNT > 0 ? _TM_VCNT - 1 : 0))
+    [ "$_TM_CUR" -lt 0 ] && _TM_CUR=0
+}
+
+_tm_render_row() {
+    local _vidx="$1" _is_cur="$2"
+    local _idx="${_TM_VIEW[$_vidx]}"
+    local _key="${_TM_KEYS[$_idx]}"
+    local _nm="${_TM_NAMES[$_idx]}"
+    local _st="${_TM_STATE[$_idx]}"
+    local _bd="${_TM_BADGE[$_idx]}"
+    local _ds="${_TM_DESC[$_idx]}"
+    local _mark=" " _ico _bg="" _bcol="$_TUI_OK" _gap=" "
+
+    if [ "$_TM_ENC" = "euckr" ]; then
+        _gap="  "
+        [ "$_st" = "ready" ] && _ico="●" || { _ico="○"; _bcol="$_TUI_DIM"; }
+    else
+        [ "$_st" = "ready" ] && _ico="🟢" || { _ico="⚫"; _bcol="$_TUI_DIM"; }
+    fi
+
+    [ "${#_nm}" -gt 34 ] && _nm="${_nm:0:33}~"
+    [ "${#_bd}" -gt 20 ] && _bd="${_bd:0:19}~"
+    local _dmax=$((_TM_COLS - 68))
+    [ "$_dmax" -lt 16 ] && _dmax=16
+    [ "${#_ds}" -gt "$_dmax" ] && _ds="${_ds:0:$((_dmax - 1))}~"
+
+    if [ "$_is_cur" = "1" ]; then
+        _mark="▶"
+        [ "$_st" = "ready" ] && _bg="$_TUI_SEL_OK" || _bg="$_TUI_SEL_BG"
+        _tm_p "${_bg} %s [%s] %s${_gap}%-34s  %-20s  %s\033[K${_TUI_RST}" "$_mark" "$_key" "$_ico" "$_nm" "$_bd" "$_ds"
+    else
+        if [ "$_st" = "ready" ]; then
+            _tm_p "   ${_TUI_KEY}[%s]${_TUI_RST} %s${_gap}\033[1;37m%-34s${_TUI_RST}  ${_bcol}%-20s${_TUI_RST}  ${_TUI_DIM}%s${_TUI_RST}\033[K" "$_key" "$_ico" "$_nm" "$_bd" "$_ds"
+        else
+            _tm_p "   ${_TUI_DIM}[%s] %s${_gap}%-34s  %-20s  %s${_TUI_RST}\033[K" "$_key" "$_ico" "$_nm" "$_bd" "$_ds"
+        fi
+    fi
+}
+
+_tm_render_full() {
+    local _TS_LINES="" _TS_COLS=""
+    _get_term_size
+    _TM_LINES="${_TS_LINES:-24}"
+    _TM_COLS="${_TS_COLS:-100}"
+    [ "$_TM_LINES" -lt 16 ] && _TM_LINES=16
+    [ "$_TM_COLS" -lt 74 ] && _TM_COLS=74
+    _TM_PAGE=$((_TM_LINES - 9))
+    [ "$_TM_PAGE" -lt 7 ] && _TM_PAGE=7
+
+    printf '\033[H'
+    _tm_p "${_TUI_HDR_ACC} ◈ Unified TUI Control Center [tms] ${_TUI_HDR_BG}  %s  ${_TUI_HDR_DIM}OS:%s  Load:%s  MEM:%s\033[K${_TUI_RST}\n" \
+        "$_TM_HOST" "${_TM_OS:0:28}" "$_TM_LOAD" "$_TM_MEM"
+    _tm_p "${_TUI_TAB_ON} [ALL STUDIOS: 7] ${_TUI_RST}  ${_TUI_INFO}원클릭 번호 [1~7] 또는 ↑↓ + Enter 로 진입 (종료 시 허브 자동 복귀)${_TUI_RST}\033[K\n"
+    if [ -n "$_TM_SEARCH" ]; then
+        _tm_p "${_TUI_DIV}──────${_TUI_RST} ${_TUI_WARN}[검색: %s (%d건)]${_TUI_RST} ${_TUI_DIV}──────────────────────────────────────────────${_TUI_RST}\033[K\n" "$_TM_SEARCH" "$_TM_VCNT"
+    else
+        _tm_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
+    fi
+    _tm_p "${_TUI_COL_HDR}   KEY    %-34s  %-20s  %s${_TUI_RST}\033[K\n" "UNIFIED TUI STUDIO" "LIVE STATUS" "DESCRIPTION"
+
+    local _r=0
+    while [ "$_r" -lt "$_TM_PAGE" ]; do
+        if [ "$_r" -lt "$_TM_VCNT" ]; then
+            if [ "$_r" -eq "$_TM_CUR" ]; then
+                _tm_render_row "$_r" 1
+            else
+                _tm_render_row "$_r" 0
+            fi
+            printf '\n'
+        else
+            printf '\033[K\n'
+        fi
+        _r=$((_r + 1))
+    done
+
+    _tm_p "${_TUI_DIV}──────────────────────────────────────────────────────────────────────────${_TUI_RST}\033[K\n"
+    _tm_p "${_TUI_KEY}[Enter]${_TUI_RST}실행  ${_TUI_KEY}[1-7]${_TUI_RST}스튜디오 즉시점프  ${_TUI_KEY}[/]${_TUI_RST}검색  ${_TUI_KEY}[r]${_TUI_RST}상태새로고침  ${_TUI_KEY}[?]${_TUI_RST}도움말  ${_TUI_KEY}[q]${_TUI_RST}종료\033[K\n"
+    _tm_p "${_TUI_DIM}Direct CLI: nms(네트워크) · dms(데몬) · pms(패키지) · ums(사용자) · backup_tui(백업) · dkms(도커) · pxms(PVE)${_TUI_RST}\033[K\n"
+    _tm_p "${_TUI_MSG}%s${_TUI_RST}\033[K" "${_TM_MSG:-}"
+    _TM_DIRTY=0
+    _TM_PREV_CUR="$_TM_CUR"
+}
+
+_tm_render_delta() {
+    if [ "$_TM_DIRTY" = "1" ]; then
+        _tm_render_full
+        return
+    fi
+    if [ "$_TM_PREV_CUR" -ne "$_TM_CUR" ]; then
+        printf '\033[%d;1H' $((5 + _TM_PREV_CUR))
+        _tm_render_row "$_TM_PREV_CUR" 0
+        printf '\033[%d;1H' $((5 + _TM_CUR))
+        _tm_render_row "$_TM_CUR" 1
+        _TM_PREV_CUR="$_TM_CUR"
+    fi
+}
+
+_tm_launch() {
+    local _idx="$1"
+    local _fn="${_TM_FN[$_idx]}"
+    local _nm="${_TM_NAMES[$_idx]}"
+    if ! declare -f "$_fn" >/dev/null 2>&1; then
+        _TM_MSG="✖ 함수를 찾을 수 없음: ${_fn}"
+        _TM_DIRTY=1
+        return 1
+    fi
+    tput cnorm 2>/dev/null; stty sane 2>/dev/null; printf '\033[2J\033[H'
+    "$_fn"
+    tput civis 2>/dev/null; printf '\033[2J\033[H'
+    _tm_detect_env
+    _tm_load_items
+    _tm_build_view
+    _TM_MSG="✔ [${_fn}] 종료 후 허브 복귀 — ${_nm}"
+    _TM_DIRTY=1
+}
+
+tms() {
+    _tm_detect_env
+    _TM_CUR=0
+    _TM_PREV_CUR=0
+    _TM_SEARCH=""
+    _TM_DIRTY=1
+    _tm_load_items
+    _tm_build_view
+    _TM_MSG="✔ Unified TUI Hub 준비 완료 ([1~7] 즉시실행, ↑↓+Enter, / 검색, q 종료)"
+
+    local _old_trap _k _k2 _k3 _idx
+    _old_trap=$(trap -p INT)
+    trap 'tput cnorm 2>/dev/null; stty sane 2>/dev/null; printf "\n"; return 0' INT
+
+    tput civis 2>/dev/null
+    printf '\033[2J\033[H'
+
+    while true; do
+        _tm_render_delta
+        stty -echo 2>/dev/null
+        IFS= read -rsn1 _k </dev/tty
+
+        if [ "$_k" = $'\x1b' ]; then
+            IFS= read -rsn1 -t 1 _k2 </dev/tty
+            if [ "$_k2" = "[" ] || [ "$_k2" = "O" ]; then
+                IFS= read -rsn1 -t 1 _k3 </dev/tty
+                case "$_k3" in
+                    A) [ "$_TM_CUR" -gt 0 ] && _TM_CUR=$((_TM_CUR - 1)) ;;
+                    B) [ "$_TM_CUR" -lt $((_TM_VCNT - 1)) ] && _TM_CUR=$((_TM_CUR + 1)) ;;
+                    H) _TM_CUR=0 ;;
+                    F) _TM_CUR=$((_TM_VCNT > 0 ? _TM_VCNT - 1 : 0)) ;;
+                esac
+            else
+                if [ -n "$_TM_SEARCH" ]; then
+                    _TM_SEARCH=""; _TM_CUR=0; _tm_build_view; _TM_DIRTY=1
+                fi
+            fi
+            continue
+        fi
+
+        case "$_k" in
+            q|Q) break ;;
+            k) [ "$_TM_CUR" -gt 0 ] && _TM_CUR=$((_TM_CUR - 1)) ;;
+            j) [ "$_TM_CUR" -lt $((_TM_VCNT - 1)) ] && _TM_CUR=$((_TM_CUR + 1)) ;;
+            1|2|3|4|5|6|7)
+                _tm_launch $((_k - 1))
+                ;;
+            "")
+                if [ "$_TM_VCNT" -gt 0 ]; then
+                    _idx="${_TM_VIEW[$_TM_CUR]}"
+                    _tm_launch "$_idx"
+                fi
+                ;;
+            /)
+                tput cnorm 2>/dev/null; stty echo 2>/dev/null
+                _tm_p '\n검색어 입력 (빈 값=초기화): '
+                IFS= read -r _TM_SEARCH </dev/tty
+                _TM_CUR=0; _tm_build_view; _TM_DIRTY=1; tput civis 2>/dev/null
+                ;;
+            r|R)
+                _tm_detect_env; _tm_load_items; _tm_build_view
+                _TM_MSG="✔ 모든 스튜디오 실시간 상태 새로고침 완료"
+                _TM_DIRTY=1
+                ;;
+            \?|h)
+                tput cnorm 2>/dev/null; stty echo 2>/dev/null; printf '\033[2J\033[H'
+                _tm_p "${_TUI_HDR_ACC} ◈ Unified TUI Control Center [tms] 도움말 \033[K${_TUI_RST}\n\n"
+                _tm_p "  ${_TUI_KEY}[1~7]${_TUI_RST}     : 해당 Unified TUI 스튜디오 즉시 실행 (종료 시 tms 로 복귀)\n"
+                _tm_p "  ${_TUI_KEY}[↑↓/j/k]${_TUI_RST}  : 스튜디오 선택 이동     ${_TUI_KEY}[Enter]${_TUI_RST} : 선택 스튜디오 실행\n"
+                _tm_p "  ${_TUI_KEY}[/]${_TUI_RST}       : 키워드 필터            ${_TUI_KEY}[ESC]${_TUI_RST}   : 검색 초기화\n"
+                _tm_p "  ${_TUI_KEY}[r]${_TUI_RST}       : 실시간 상태 새로고침   ${_TUI_KEY}[q]${_TUI_RST}     : 종료\n\n"
+                _tm_p "${_TUI_WARN}[아무 키나 누르면 tms 로 돌아갑니다...]${_TUI_RST}"
+                IFS= read -rsn1 _ </dev/tty
+                _TM_DIRTY=1; tput civis 2>/dev/null
                 ;;
         esac
     done
