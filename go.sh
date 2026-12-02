@@ -15862,8 +15862,12 @@ _tui_detect_env() {
     fi
     [ -z "$_TUI_OS" ] && _TUI_OS=$(uname -sr 2>/dev/null || echo "Linux")
 
-    _TUI_ROWS=$(tput lines 2>/dev/null || echo 24)
-    _TUI_COLS=$(tput cols 2>/dev/null || echo 100)
+    local _TS_LINES="" _TS_COLS=""
+    if declare -f _get_term_size >/dev/null 2>&1; then
+        _get_term_size
+    fi
+    _TUI_ROWS="${_TS_LINES:-$(tput lines 2>/dev/null || echo 24)}"
+    _TUI_COLS="${_TS_COLS:-$(tput cols 2>/dev/null || echo 100)}"
     case "$_TUI_ROWS" in ''|*[!0-9]*) _TUI_ROWS=24 ;; esac
     case "$_TUI_COLS" in ''|*[!0-9]*) _TUI_COLS=100 ;; esac
     [ "$_TUI_ROWS" -lt 16 ] && _TUI_ROWS=16
@@ -15878,9 +15882,10 @@ _tui_detect_env() {
 }
 
 _tui_fit() {
-    local _s="$1" _max="$2"
+    local _s="$1" _max="$2" _do_pad="${3:-1}"
     _s="${_s//$'\r'/}"
     _s="${_s//$'\n'/ }"
+    [ "$_max" -lt 2 ] && _max=2
     local _clen=${#_s} _blen _dw _pad="" _i _old_lc="${LC_ALL-__UNSET__}"
     LC_ALL=C
     _blen=${#_s}
@@ -15918,10 +15923,12 @@ _tui_fit() {
             _dw="$_ow"
         fi
     fi
-    while [ "$_dw" -lt "$_max" ]; do
-        _pad="${_pad} "
-        _dw=$((_dw + 1))
-    done
+    if [ "$_do_pad" = "1" ]; then
+        while [ "$_dw" -lt "$_max" ]; do
+            _pad="${_pad} "
+            _dw=$((_dw + 1))
+        done
+    fi
     _TUI_FIT_OUT="${_s}${_pad}"
 }
 
@@ -23035,7 +23042,7 @@ EOF
             if command -v openssl >/dev/null 2>&1; then
                 local _now _exp
                 _now=$(date +%s 2>/dev/null || echo 0)
-                for _f in /etc/letsencrypt/live/*/fullchain.pem /root/.acme.sh/*_ecc/fullchain.cer /root/.acme.sh/*/fullchain.cer /etc/httpd/ssl/*.crt /etc/nginx/ssl/*.crt /etc/ssl/byus/*.crt; do
+                for _f in /etc/letsencrypt/live/*/fullchain.pem /root/.acme.sh/*/fullchain.cer /etc/httpd/ssl/*.crt /etc/nginx/ssl/*.crt /etc/ssl/byus/*.crt; do
                     [ -f "$_f" ] || continue
                     _dom=$(basename "$(dirname "$_f")")
                     [ "$_dom" = "ssl" ] || [ "$_dom" = "byus" ] && _dom=$(basename "$_f")
@@ -23587,7 +23594,7 @@ _lm_run_tool() {
         fn:ssl_expiry)
             _lm_p '\033[1;36m◈ SSL 인증서 만료일 일괄 점검\033[0m\n\n'
             local _cf _end
-            for _cf in /etc/letsencrypt/live/*/fullchain.pem /root/.acme.sh/*_ecc/fullchain.cer /root/.acme.sh/*/fullchain.cer /etc/httpd/ssl/*.crt /etc/nginx/ssl/*.crt; do
+            for _cf in /etc/letsencrypt/live/*/fullchain.pem /root/.acme.sh/*/fullchain.cer /etc/httpd/ssl/*.crt /etc/nginx/ssl/*.crt; do
                 [ -f "$_cf" ] || continue
                 _end=$(openssl x509 -enddate -noout -in "$_cf" 2>/dev/null | cut -d= -f2)
                 printf '  %-52s  %s\n' "$_cf" "${_end:-ERR}"
@@ -28222,11 +28229,11 @@ _fs_build_view() {
 
 _fs_render_row() {
     local _vidx="$1" _sel="$2" _idx="${_FS_VIEW[$1]}"
-    local _c1 _c2 _c3 _st="${_FS_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 56))
+    local _c1 _c2 _c3 _st="${_FS_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 62))
     [ "$_w3" -lt 18 ] && _w3=18
     _tui_fit "${_FS_C1[$_idx]}" 28; _c1="$_TUI_FIT_OUT"
     _tui_fit "${_FS_C2[$_idx]}" 22; _c2="$_TUI_FIT_OUT"
-    _tui_fit "${_FS_C3[$_idx]}" "$_w3"; _c3="$_TUI_FIT_OUT"
+    _tui_fit "${_FS_C3[$_idx]}" "$_w3" 0; _c3="$_TUI_FIT_OUT"
     case "$_st" in
         err)  _sc="$_TUI_ERR" ;;
         warn) _sc="$_TUI_WARN" ;;
@@ -28664,7 +28671,7 @@ _sl_load_summary() {
     command -v certbot >/dev/null 2>&1 && _tools="${_tools}certbot "
     [ -x /script/byus-ssl-host-add ] && _tools="${_tools}BYUS "
     if command -v openssl >/dev/null 2>&1; then
-        for _f in /etc/letsencrypt/live/*/fullchain.pem /root/.acme.sh/*_ecc/fullchain.cer /root/.acme.sh/*/fullchain.cer /etc/pki/tls/*/fullchain.cer /etc/pki/tls/*/cert.pem /etc/ssl/byus/*.crt; do
+        for _f in /etc/letsencrypt/live/*/fullchain.pem /root/.acme.sh/*/fullchain.cer /etc/pki/tls/*/fullchain.cer /etc/pki/tls/*/cert.pem /etc/ssl/byus/*.crt; do
             [ -f "$_f" ] || continue
             _tot=$((_tot + 1))
             _dd=$(_sl_cert_dday "$_f")
@@ -28690,7 +28697,7 @@ _sl_load_tab() {
     case "$_SL_TAB" in
         1) # Local SSL Certificates & D-Day (Sorted by D-Day asc)
             if command -v openssl >/dev/null 2>&1; then
-                for _f in /etc/letsencrypt/live/*/fullchain.pem /root/.acme.sh/*_ecc/fullchain.cer /root/.acme.sh/*/fullchain.cer /etc/pki/tls/*/fullchain.cer /etc/pki/tls/*/ssl.crt /etc/ssl/byus/*.crt; do
+                for _f in /etc/letsencrypt/live/*/fullchain.pem /root/.acme.sh/*/fullchain.cer /etc/pki/tls/*/fullchain.cer /etc/pki/tls/*/ssl.crt /etc/ssl/byus/*.crt; do
                     [ -f "$_f" ] || continue
                     _dom=$(openssl x509 -subject -noout -in "$_f" 2>/dev/null | sed -n 's/.*CN[ ]*=[ ]*\([^,/]*\).*/\1/p' | head -n 1)
                     [ -z "$_dom" ] && _dom=$(basename "$(dirname "$_f")")
@@ -28827,11 +28834,11 @@ _sl_build_view() {
 
 _sl_render_row() {
     local _vidx="$1" _sel="$2" _idx="${_SL_VIEW[$1]}"
-    local _c1 _c2 _c3 _st="${_SL_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 58))
+    local _c1 _c2 _c3 _st="${_SL_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 64))
     [ "$_w3" -lt 18 ] && _w3=18
     _tui_fit "${_SL_C1[$_idx]}" 30; _c1="$_TUI_FIT_OUT"
     _tui_fit "${_SL_C2[$_idx]}" 22; _c2="$_TUI_FIT_OUT"
-    _tui_fit "${_SL_C3[$_idx]}" "$_w3"; _c3="$_TUI_FIT_OUT"
+    _tui_fit "${_SL_C3[$_idx]}" "$_w3" 0; _c3="$_TUI_FIT_OUT"
     case "$_st" in
         err)  _sc="$_TUI_ERR" ;;
         warn) _sc="$_TUI_WARN" ;;
@@ -29358,11 +29365,11 @@ _pr_build_view() {
 
 _pr_render_row() {
     local _vidx="$1" _sel="$2" _idx="${_PR_VIEW[$1]}"
-    local _c1 _c2 _c3 _st="${_PR_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 56))
+    local _c1 _c2 _c3 _st="${_PR_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 62))
     [ "$_w3" -lt 18 ] && _w3=18
     _tui_fit "${_PR_C1[$_idx]}" 26; _c1="$_TUI_FIT_OUT"
     _tui_fit "${_PR_C2[$_idx]}" 24; _c2="$_TUI_FIT_OUT"
-    _tui_fit "${_PR_C3[$_idx]}" "$_w3"; _c3="$_TUI_FIT_OUT"
+    _tui_fit "${_PR_C3[$_idx]}" "$_w3" 0; _c3="$_TUI_FIT_OUT"
     case "$_st" in
         err)  _sc="$_TUI_ERR" ;;
         warn) _sc="$_TUI_WARN" ;;
@@ -29812,11 +29819,11 @@ _cl_build_view() {
 
 _cl_render_row() {
     local _vidx="$1" _sel="$2" _idx="${_CL_VIEW[$1]}"
-    local _c1 _c2 _c3 _st="${_CL_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 58))
+    local _c1 _c2 _c3 _st="${_CL_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 64))
     [ "$_w3" -lt 18 ] && _w3=18
     _tui_fit "${_CL_C1[$_idx]}" 30; _c1="$_TUI_FIT_OUT"
     _tui_fit "${_CL_C2[$_idx]}" 22; _c2="$_TUI_FIT_OUT"
-    _tui_fit "${_CL_C3[$_idx]}" "$_w3"; _c3="$_TUI_FIT_OUT"
+    _tui_fit "${_CL_C3[$_idx]}" "$_w3" 0; _c3="$_TUI_FIT_OUT"
     case "$_st" in
         err)  _sc="$_TUI_ERR" ;;
         warn) _sc="$_TUI_WARN" ;;
@@ -30343,11 +30350,11 @@ _ss_build_view() {
 
 _ss_render_row() {
     local _vidx="$1" _sel="$2" _idx="${_SS_VIEW[$1]}"
-    local _c1 _c2 _c3 _st="${_SS_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 58))
+    local _c1 _c2 _c3 _st="${_SS_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 64))
     [ "$_w3" -lt 18 ] && _w3=18
     _tui_fit "${_SS_C1[$_idx]}" 28; _c1="$_TUI_FIT_OUT"
     _tui_fit "${_SS_C2[$_idx]}" 24; _c2="$_TUI_FIT_OUT"
-    _tui_fit "${_SS_C3[$_idx]}" "$_w3"; _c3="$_TUI_FIT_OUT"
+    _tui_fit "${_SS_C3[$_idx]}" "$_w3" 0; _c3="$_TUI_FIT_OUT"
     case "$_st" in
         err)  _sc="$_TUI_ERR" ;;
         warn) _sc="$_TUI_WARN" ;;
@@ -30763,11 +30770,11 @@ _pd_build_view() {
 
 _pd_render_row() {
     local _vidx="$1" _sel="$2" _idx="${_PD_VIEW[$1]}"
-    local _c1 _c2 _c3 _st="${_PD_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 58))
+    local _c1 _c2 _c3 _st="${_PD_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 64))
     [ "$_w3" -lt 18 ] && _w3=18
     _tui_fit "${_PD_C1[$_idx]}" 28; _c1="$_TUI_FIT_OUT"
     _tui_fit "${_PD_C2[$_idx]}" 24; _c2="$_TUI_FIT_OUT"
-    _tui_fit "${_PD_C3[$_idx]}" "$_w3"; _c3="$_TUI_FIT_OUT"
+    _tui_fit "${_PD_C3[$_idx]}" "$_w3" 0; _c3="$_TUI_FIT_OUT"
     case "$_st" in err) _sc="$_TUI_ERR" ;; warn) _sc="$_TUI_WARN" ;; info) _sc="$_TUI_INFO" ;; dim) _sc="$_TUI_DIM" ;; esac
     if [ "$_sel" = "1" ]; then
         _tui_p "${_TUI_SEL_BG} > %s  %s  %s\033[K${_TUI_RST}" "$_c1" "$_c2" "$_c3"
@@ -31028,11 +31035,11 @@ _bm_build_view() {
 
 _bm_render_row() {
     local _vidx="$1" _sel="$2" _idx="${_BM_VIEW[$1]}"
-    local _c1 _c2 _c3 _st="${_BM_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 56))
+    local _c1 _c2 _c3 _st="${_BM_ST[$_idx]}" _sc="$_TUI_OK" _w3=$((_TUI_COLS - 62))
     [ "$_w3" -lt 18 ] && _w3=18
     _tui_fit "${_BM_C1[$_idx]}" 34; _c1="$_TUI_FIT_OUT"
     _tui_fit "${_BM_C2[$_idx]}" 14; _c2="$_TUI_FIT_OUT"
-    _tui_fit "${_BM_C3[$_idx]}" "$_w3"; _c3="$_TUI_FIT_OUT"
+    _tui_fit "${_BM_C3[$_idx]}" "$_w3" 0; _c3="$_TUI_FIT_OUT"
     case "$_st" in err) _sc="$_TUI_ERR" ;; warn) _sc="$_TUI_WARN" ;; info) _sc="$_TUI_INFO" ;; dim) _sc="$_TUI_DIM" ;; esac
     if [ "$_sel" = "1" ]; then
         _tui_p "${_TUI_SEL_BG} > %s  %s  %s\033[K${_TUI_RST}" "$_c1" "$_c2" "$_c3"
@@ -31574,7 +31581,7 @@ _tm_load_items() {
 
     # 13. SSL Certificate & Renewal Studio (sslms)
     local _sl_cnt=0 _sl_f _sl_b="openssl"
-    for _sl_f in /etc/letsencrypt/live/*/fullchain.pem /root/.acme.sh/*_ecc/fullchain.cer /root/.acme.sh/*/fullchain.cer /etc/pki/tls/*/fullchain.cer; do
+    for _sl_f in /etc/letsencrypt/live/*/fullchain.pem /root/.acme.sh/*/fullchain.cer /etc/pki/tls/*/fullchain.cer; do
         [ -f "$_sl_f" ] && _sl_cnt=$((_sl_cnt + 1))
     done
     [ -x /script/byus-ssl-host-add ] && _sl_b="Cert:${_sl_cnt} BYUS" || _sl_b="Cert:${_sl_cnt}"
