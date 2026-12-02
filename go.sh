@@ -27479,8 +27479,10 @@ _lg_act_hack_detail() {
 }
 
 _lg_act_fault_detail() {
-    local _idx="$1" _m1 _m2
-    IFS='|' read -r _m1 _m2 < <(printf '%s\n' "${_LG_META[$_idx]}")
+    local _idx="$1" _m1 _m2 _m3 _m4
+    IFS='|' read -r _m1 _m2 _m3 _m4 <<EOF
+${_LG_META[$_idx]}
+EOF
     _lg_leave_tui
     {
         printf '\033[1;36m◈ 장애·병목 상세 진단: %s\033[0m\n' "${_LG_NAMES[$_idx]}"
