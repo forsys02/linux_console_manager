@@ -31851,10 +31851,9 @@ _tm_launch() {
     tput cnorm 2>/dev/null; stty sane 2>/dev/null; printf '\033[2J\033[H'
     "$_fn"
     tput civis 2>/dev/null; printf '\033[2J\033[H'
-    _tm_detect_env
-    _tm_load_items
-    _tm_build_view
-    _TM_MSG="✔ [${_fn}] 종료 후 허브 복귀 — ${_nm}"
+    _TM_LOAD=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo "-")
+    _TM_MEM=$(awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}/MemFree/{f=$2} END{if(t>0){u=a?(t-a):(t-f); printf "%d%%",u*100/t} else print "-"}' /proc/meminfo 2>/dev/null)
+    _TM_MSG="✔ [${_fn}] 종료 후 즉시 복귀 - ${_nm} (전체 배지 갱신: [r])"
     _TM_DIRTY=1
 }
 
