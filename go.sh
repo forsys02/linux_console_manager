@@ -19606,6 +19606,123 @@ _px_vm_inspect() {
     _px_pause
 }
 
+_px_ssh_key_enter() {
+    local _vmid="$1" _nm="$2" _node="$3"
+    local _user="root"
+    local _ip="" _mac="" _bridge="" _lower_mac="" _cfg="" _pubkey="" _publine="" _pub_esc="" _cmd="" _rc=0
+
+    _px_p '\n\033[1;36m◈ SSH 공개키 자동 등록 후 접속: qemu/%s (%s) @%s\033[0m\n' "$_vmid" "$_nm" "$_node"
+
+    # [1] 로컬 SSH 공개키 탐색 (없으면 자동 생성)
+    local _cand
+    for _cand in "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_rsa.pub" "$HOME/.ssh/id_ecdsa.pub"; do
+        if [ -r "$_cand" ] && [ -s "$_cand" ]; then
+            _pubkey="$_cand"
+            break
+        fi
+    done
+    if [ -z "$_pubkey" ]; then
+        _px_p '\033[1;33m  • 로컬 SSH 공개키가 없어 자동 생성합니다...\033[0m\n'
+        mkdir -p "$HOME/.ssh" 2>/dev/null
+        chmod 700 "$HOME/.ssh" 2>/dev/null
+        if ssh-keygen -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519" >/dev/null 2>&1; then
+            _pubkey="$HOME/.ssh/id_ed25519.pub"
+        elif ssh-keygen -t rsa -b 2048 -N "" -f "$HOME/.ssh/id_rsa" >/dev/null 2>&1; then
+            _pubkey="$HOME/.ssh/id_rsa.pub"
+        else
+            _px_p '\033[1;31m✖ SSH 키 생성에 실패했습니다.\033[0m\n'
+            _px_pause
+            return 1
+        fi
+    fi
+    _publine=$(head -n 1 "$_pubkey" | tr -d '\r\n')
+    if [ -z "$_publine" ]; then
+        _px_p '\033[1;31m✖ 공개키 파일(%s)이 비어 있습니다.\033[0m\n' "$_pubkey"
+        _px_pause
+        return 1
+    fi
+    _px_p '  • 사용할 공개키: \033[1;32m%s\033[0m\n' "$_pubkey"
+
+    # [2] VM IP 자동 조회 (1: Guest Agent -> 2: ARP/ip neigh -> 3: arp-scan -> 4: 수동입력)
+    _px_p '  • VM %s IP 조회 중...\n' "$_vmid"
+    if [ "$_PX_HAS_JQ" = "1" ]; then
+        local _ga_json=""
+        if [ "$_node" = "$_PX_NODE" ]; then
+            _ga_json=$(qm guest cmd "$_vmid" network-get-interfaces 2>/dev/null)
+        else
+            _ga_json=$(ssh "$_node" "qm guest cmd ${_vmid} network-get-interfaces" 2>/dev/null)
+        fi
+        if [ -n "$_ga_json" ]; then
+            _ip=$(printf '%s\n' "$_ga_json" | jq -r '.[] | select(.name != "lo" and (.name | startswith("docker") | not) and (.name | startswith("br-") | not) and (.name | startswith("veth") | not)) | .["ip-addresses"][]? | select(.["ip-address-type"]=="ipv4") | .["ip-address"]' 2>/dev/null | grep -vE '^(127\.|169\.254\.)' | head -n 1)
+        fi
+    fi
+
+    if [ -z "$_ip" ]; then
+        if [ "$_node" = "$_PX_NODE" ]; then
+            _cfg=$(pvesh get "/nodes/${_node}/qemu/${_vmid}/config" --noborder 2>/dev/null)
+        else
+            _cfg=$(ssh "$_node" "pvesh get /nodes/${_node}/qemu/${_vmid}/config --noborder" 2>/dev/null)
+        fi
+        _mac=$(printf '%s\n' "$_cfg" | sed -n 's/.*=\([0-9A-Fa-f:]\{17\}\).*/\1/p' | head -n 1)
+        _bridge=$(printf '%s\n' "$_cfg" | sed -n 's/.*bridge=\([^, ]\+\).*/\1/p' | head -n 1)
+        if [ -n "$_mac" ]; then
+            _lower_mac=$(printf '%s' "$_mac" | tr '[:upper:]' '[:lower:]')
+            _ip=$(ip neigh 2>/dev/null | grep -i "$_lower_mac" | awk '{print $1}' | head -n 1)
+            [ -z "$_ip" ] && _ip=$(arp -n 2>/dev/null | grep -i "$_lower_mac" | awk '{print $1}' | head -n 1)
+            if [ -z "$_ip" ] && [ "$_node" != "$_PX_NODE" ]; then
+                _ip=$(ssh "$_node" "ip neigh 2>/dev/null | grep -i '${_lower_mac}' | awk '{print \$1}' | head -n 1" 2>/dev/null)
+                [ -z "$_ip" ] && _ip=$(ssh "$_node" "arp -n 2>/dev/null | grep -i '${_lower_mac}' | awk '{print \$1}' | head -n 1" 2>/dev/null)
+            fi
+            if [ -z "$_ip" ] && [ -n "$_bridge" ] && command -v arp-scan >/dev/null 2>&1; then
+                _ip=$(arp-scan --interface="$_bridge" --localnet --numeric --quiet --timeout=3000 2>/dev/null | grep -i "$_lower_mac" | awk '{print $1}' | head -n 1)
+            fi
+        fi
+    fi
+
+    if [ -z "$_ip" ]; then
+        _px_p '\033[1;33m⚠ VM IP를 자동으로 찾지 못했습니다.\033[0m\n'
+        read -p "VM IP 직접 입력 (취소=빈값): " _ip </dev/tty
+        [ -z "$_ip" ] && return 1
+    fi
+    _px_p '  • 대상: \033[1;36m%s@%s\033[0m\n' "$_user" "$_ip"
+
+    # [3] 이미 비번 없이 로그인 가능한지 사전 확인 (BatchMode=yes)
+    _px_p '  • 키 인증 사전 확인 중...\n'
+    local _already_ok=0
+    if ssh -o BatchMode=yes -o ConnectTimeout=4 -o StrictHostKeyChecking=no "${_user}@${_ip}" "exit 0" >/dev/null 2>&1; then
+        _already_ok=1
+    fi
+
+    if [ "$_already_ok" = "1" ]; then
+        _px_p '\033[1;32m✔ 이미 공개키가 등록되어 있습니다! 바로 비번 없이 접속합니다...\033[0m\n'
+    else
+        # [4] SSH 접속(최초 1회 비번 입력) 후 ~/.ssh/authorized_keys 에 공개키 삽입
+        _px_p '\033[1;33m  • 최초 1회 비밀번호를 입력하면 공개키를 자동 등록합니다.\033[0m\n'
+        _pub_esc=$(printf '%s' "$_publine" | sed "s/'/'\\\\''/g")
+        _cmd="umask 077; mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && (grep -qxF '${_pub_esc}' ~/.ssh/authorized_keys || printf '%s\n' '${_pub_esc}' >> ~/.ssh/authorized_keys)"
+        if declare -f smartssh >/dev/null 2>&1; then
+            smartssh "${_user}@${_ip}" "$_cmd"
+        else
+            ssh "${_user}@${_ip}" "$_cmd"
+        fi
+        _rc=$?
+        if [ "$_rc" -ne 0 ]; then
+            _px_p '\033[1;31m✖ SSH 공개키 삽입에 실패했습니다 (exit=%s).\033[0m\n' "$_rc"
+            _px_pause
+            return "$_rc"
+        fi
+        _px_p '\033[1;32m✔ 공개키 등록 완료! 이제부터 비밀번호 없이 로그인합니다...\033[0m\n'
+    fi
+
+    # [5] 비번 없이 SSH 즉시 접속
+    if declare -f smartssh >/dev/null 2>&1; then
+        smartssh "${_user}@${_ip}"
+    else
+        ssh "${_user}@${_ip}"
+    fi
+    return $?
+}
+
 _px_guest_shell() {
     local _vmid="$1" _nm="$2" _node="$3"
     local _cmd _res _out _err _rc
@@ -19852,12 +19969,13 @@ _px_vm_action() {
                     ssh -t "$_node" "pct enter ${_vmid}"
                 fi
             else
-                _px_p '  1) SSH 접속 (qssh %s root)\n  2) 시리얼 콘솔 (qm terminal %s — serial0 미설정 시 자동 설정 안내)\n  3) Guest Agent 응급 쉘 (qm guest exec — SSH·네트워크 없이 직통 실행)\n  0) 취소\n' "$_vmid" "$_vmid"
+                _px_p '  1) SSH 접속 (qssh %s root)\n  2) 시리얼 콘솔 (qm terminal %s — serial0 미설정 시 자동 설정 안내)\n  3) Guest Agent 응급 쉘 (qm guest exec — SSH·네트워크 없이 직통 실행)\n  4) SSH 키 삽입 후 비번 없이 로그인 (최초 1회 비번 입력 → 공개키 자동 등록)\n  0) 취소\n' "$_vmid" "$_vmid"
                 read -p "진입 방식 선택 [1]: " _ans </dev/tty
                 case "$_ans" in
                     0) return ;;
                     2) _px_serial_enter "$_vmid" "$_nm" "$_node" ;;
                     3) _px_guest_shell "$_vmid" "$_nm" "$_node" ;;
+                    4) _px_ssh_key_enter "$_vmid" "$_nm" "$_node" ;;
                     *)
                         if declare -f qssh >/dev/null 2>&1; then
                             qssh "$_vmid" root
