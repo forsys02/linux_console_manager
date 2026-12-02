@@ -19610,40 +19610,11 @@ _px_ssh_key_enter() {
     local _vmid="$1" _nm="$2" _node="$3"
     local _user="root"
     local _ip="" _mac="" _bridge="" _lower_mac="" _cfg="" _pubkey="" _publine="" _pub_esc="" _cmd="" _rc=0
+    local _is_legacy=0
 
     _px_p '\n\033[1;36m◈ SSH 공개키 자동 등록 후 접속: qemu/%s (%s) @%s\033[0m\n' "$_vmid" "$_nm" "$_node"
 
-    # [1] 로컬 SSH 공개키 탐색 (없으면 자동 생성)
-    local _cand
-    for _cand in "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_rsa.pub" "$HOME/.ssh/id_ecdsa.pub"; do
-        if [ -r "$_cand" ] && [ -s "$_cand" ]; then
-            _pubkey="$_cand"
-            break
-        fi
-    done
-    if [ -z "$_pubkey" ]; then
-        _px_p '\033[1;33m  • 로컬 SSH 공개키가 없어 자동 생성합니다...\033[0m\n'
-        mkdir -p "$HOME/.ssh" 2>/dev/null
-        chmod 700 "$HOME/.ssh" 2>/dev/null
-        if ssh-keygen -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519" >/dev/null 2>&1; then
-            _pubkey="$HOME/.ssh/id_ed25519.pub"
-        elif ssh-keygen -t rsa -b 2048 -N "" -f "$HOME/.ssh/id_rsa" >/dev/null 2>&1; then
-            _pubkey="$HOME/.ssh/id_rsa.pub"
-        else
-            _px_p '\033[1;31m✖ SSH 키 생성에 실패했습니다.\033[0m\n'
-            _px_pause
-            return 1
-        fi
-    fi
-    _publine=$(head -n 1 "$_pubkey" | tr -d '\r\n')
-    if [ -z "$_publine" ]; then
-        _px_p '\033[1;31m✖ 공개키 파일(%s)이 비어 있습니다.\033[0m\n' "$_pubkey"
-        _px_pause
-        return 1
-    fi
-    _px_p '  • 사용할 공개키: \033[1;32m%s\033[0m\n' "$_pubkey"
-
-    # [2] VM IP 자동 조회 (1: Guest Agent -> 2: ARP/ip neigh -> 3: arp-scan -> 4: 수동입력)
+    # [1] VM IP 자동 조회 (1: Guest Agent -> 2: ARP/ip neigh -> 3: arp-scan -> 4: 수동입력)
     _px_p '  • VM %s IP 조회 중...\n' "$_vmid"
     if [ "$_PX_HAS_JQ" = "1" ]; then
         local _ga_json=""
@@ -19686,22 +19657,80 @@ _px_ssh_key_enter() {
     fi
     _px_p '  • 대상: \033[1;36m%s@%s\033[0m\n' "$_user" "$_ip"
 
-    # [3] 이미 비번 없이 로그인 가능한지 사전 확인 (BatchMode=yes)
+    # [2] SSH 호환성 자동 네고 (modern / legacy / ultra)
+    _GO_SSH_LEVEL="modern"
+    _GO_SSH_OPTS=()
+    if declare -f _go_ssh_negotiate >/dev/null 2>&1; then
+        _go_ssh_negotiate "${_user}@${_ip}"
+        if [ "$_GO_SSH_LEVEL" != "modern" ]; then
+            _is_legacy=1
+            _px_p '\033[1;33m  🧬 [SSH 자동 네고] 레거시 서버 감지 (%s 모드 -> RSA 키 호환 적용)\033[0m\n' "$_GO_SSH_LEVEL"
+        fi
+    fi
+
+    # [3] 로컬 SSH 공개키 선택/생성 (레거시 서버는 ed25519 미지원 -> 반드시 RSA 키 사용)
+    local _cand
+    if [ "$_is_legacy" = "1" ]; then
+        if [ -r "$HOME/.ssh/id_rsa.pub" ] && [ -s "$HOME/.ssh/id_rsa.pub" ]; then
+            _pubkey="$HOME/.ssh/id_rsa.pub"
+        else
+            _px_p '\033[1;33m  • 레거시 호환용 RSA 키(~/.ssh/id_rsa)가 없어 자동 생성합니다...\033[0m\n'
+            mkdir -p "$HOME/.ssh" 2>/dev/null
+            chmod 700 "$HOME/.ssh" 2>/dev/null
+            if ssh-keygen -t rsa -b 2048 -N "" -f "$HOME/.ssh/id_rsa" >/dev/null 2>&1; then
+                _pubkey="$HOME/.ssh/id_rsa.pub"
+            else
+                _px_p '\033[1;31m✖ RSA 키 생성에 실패했습니다.\033[0m\n'
+                _px_pause
+                return 1
+            fi
+        fi
+    else
+        for _cand in "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_rsa.pub" "$HOME/.ssh/id_ecdsa.pub"; do
+            if [ -r "$_cand" ] && [ -s "$_cand" ]; then
+                _pubkey="$_cand"
+                break
+            fi
+        done
+        if [ -z "$_pubkey" ]; then
+            _px_p '\033[1;33m  • 로컬 SSH 공개키가 없어 자동 생성합니다...\033[0m\n'
+            mkdir -p "$HOME/.ssh" 2>/dev/null
+            chmod 700 "$HOME/.ssh" 2>/dev/null
+            if ssh-keygen -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519" >/dev/null 2>&1; then
+                _pubkey="$HOME/.ssh/id_ed25519.pub"
+            elif ssh-keygen -t rsa -b 2048 -N "" -f "$HOME/.ssh/id_rsa" >/dev/null 2>&1; then
+                _pubkey="$HOME/.ssh/id_rsa.pub"
+            else
+                _px_p '\033[1;31m✖ SSH 키 생성에 실패했습니다.\033[0m\n'
+                _px_pause
+                return 1
+            fi
+        fi
+    fi
+    _publine=$(head -n 1 "$_pubkey" | tr -d '\r\n')
+    if [ -z "$_publine" ]; then
+        _px_p '\033[1;31m✖ 공개키 파일(%s)이 비어 있습니다.\033[0m\n' "$_pubkey"
+        _px_pause
+        return 1
+    fi
+    _px_p '  • 사용할 공개키: \033[1;32m%s\033[0m\n' "$_pubkey"
+
+    # [4] 이미 비번 없이 로그인 가능한지 사전 확인 (네고 옵션 포함)
     _px_p '  • 키 인증 사전 확인 중...\n'
     local _already_ok=0
-    if ssh -o BatchMode=yes -o ConnectTimeout=4 -o StrictHostKeyChecking=no "${_user}@${_ip}" "exit 0" >/dev/null 2>&1; then
+    if ssh "${_GO_SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=4 -o StrictHostKeyChecking=no "${_user}@${_ip}" "exit 0" >/dev/null 2>&1; then
         _already_ok=1
     fi
 
     if [ "$_already_ok" = "1" ]; then
         _px_p '\033[1;32m✔ 이미 공개키가 등록되어 있습니다! 바로 비번 없이 접속합니다...\033[0m\n'
     else
-        # [4] SSH 접속(최초 1회 비번 입력) 후 ~/.ssh/authorized_keys 에 공개키 삽입
+        # [5] SSH 접속(최초 1회 비번 입력) 후 ~/.ssh/authorized_keys 에 공개키 삽입 (+ SELinux restorecon)
         _px_p '\033[1;33m  • 최초 1회 비밀번호를 입력하면 공개키를 자동 등록합니다.\033[0m\n'
         _pub_esc=$(printf '%s' "$_publine" | sed "s/'/'\\\\''/g")
-        _cmd="umask 077; mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && (grep -qxF '${_pub_esc}' ~/.ssh/authorized_keys || printf '%s\n' '${_pub_esc}' >> ~/.ssh/authorized_keys)"
-        if declare -f smartssh >/dev/null 2>&1; then
-            smartssh "${_user}@${_ip}" "$_cmd"
+        _cmd="umask 077; mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && (grep -qxF '${_pub_esc}' ~/.ssh/authorized_keys || printf '%s\n' '${_pub_esc}' >> ~/.ssh/authorized_keys) && (command -v restorecon >/dev/null 2>&1 && restorecon -R ~/.ssh 2>/dev/null || true)"
+        if [ "$_is_legacy" = "1" ] && [ ${#_GO_SSH_OPTS[@]} -gt 0 ]; then
+            TERM=xterm ssh "${_GO_SSH_OPTS[@]}" "${_user}@${_ip}" "$_cmd"
         else
             ssh "${_user}@${_ip}" "$_cmd"
         fi
@@ -19714,9 +19743,9 @@ _px_ssh_key_enter() {
         _px_p '\033[1;32m✔ 공개키 등록 완료! 이제부터 비밀번호 없이 로그인합니다...\033[0m\n'
     fi
 
-    # [5] 비번 없이 SSH 즉시 접속
-    if declare -f smartssh >/dev/null 2>&1; then
-        smartssh "${_user}@${_ip}"
+    # [6] 비번 없이 SSH 즉시 접속
+    if [ "$_is_legacy" = "1" ] && [ ${#_GO_SSH_OPTS[@]} -gt 0 ]; then
+        TERM=xterm ssh "${_GO_SSH_OPTS[@]}" "${_user}@${_ip}"
     else
         ssh "${_user}@${_ip}"
     fi
