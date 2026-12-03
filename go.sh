@@ -20519,14 +20519,17 @@ _btui_tr_into() { _BTUI_TR_OUT=""; _btui_tr "$1" "$2" >/dev/null; }
 # UTF-8 문자열을 터미널 표시 폭(한글/CJK=2칸, ASCII/박스문자=1칸)에 맞춰 자르고 우측 패딩
 # [규칙] TUI 렌더는 자식 프로세스(awk/sed)를 한 줄에 수십 번 띄우면 체감이 굼떠진다.
 # UTF-8 표시폭 계산을 순수 bash 내장(printf -v, substring)으로 처리해 프로세스 생성 0회.
-declare -A _BTUI_FIT_CACHE=()
+# [규칙] Bash 2.05 호환: 연관배열(declare -A)은 Bash 4+ 전용 → 구형에서는 캐시 비활성화
+_BTUI_CACHE_OK=0
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && _BTUI_CACHE_OK=1
+[ "$_BTUI_CACHE_OK" = 1 ] && declare -A _BTUI_FIT_CACHE=()
 _btui_fit_cell() {
     local _str="$1" _maxw="${2:-1}"
     case "$_maxw" in ''|*[!0-9]*) _maxw=1 ;; esac
     [ "$_maxw" -lt 1 ] && _maxw=1
     # 렌더 중 같은 라벨/폭 반복 계산을 피하는 전역 캐시 (bash 4+ associative array)
     local _key="$_maxw:$_str"
-    if [ -n "${_BTUI_FIT_CACHE[$_key]+x}" ]; then
+    if [ "$_BTUI_CACHE_OK" = 1 ] && [ -n "${_BTUI_FIT_CACHE[$_key]+x}" ]; then
         _BTUI_FIT_OUT="${_BTUI_FIT_CACHE[$_key]}"
         return 0
     fi
@@ -20572,7 +20575,7 @@ _btui_fit_cell() {
     fi
     while [ "$_pad" -gt 0 ]; do _out="${_out} "; _pad=$((_pad - 1)); done
     _BTUI_FIT_OUT="$_out"
-    _BTUI_FIT_CACHE[$_key]="$_out"
+    [ "$_BTUI_CACHE_OK" = 1 ] && _BTUI_FIT_CACHE[$_key]="$_out"
     printf '%s' "$_out"
 }
 
@@ -32456,6 +32459,11 @@ dfmonitor() {
 
 # proxmox running vmid vnname ip print
 vmipscan() {
+    # [규칙] Bash 2.05 호환: mac_ip_map 은 연관배열(Bash 4+) → 구형에서는 안내 후 종료
+    if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
+        printf '[vmipscan] Bash 4+ required (associative array). Current: %s\n' "${BASH_VERSION:-unknown}" >&2
+        return 1
+    fi
     local IFS=$' \t\n'
     local iface
     [ "$1" ] && iface="$1" || iface=$(ip route | awk '/default/ {print $5}')
