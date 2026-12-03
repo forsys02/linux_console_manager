@@ -613,6 +613,8 @@ process_commands() {
             #command=$(command)
             [ "$command" = "Cancel" ] || safe_eval "$command"
             #echo "$command" | grep -Eq 'Cancel' || eval "$command"
+            # [규칙] 내부 함수 실행 후에는 Done... [Enter] 대기 없이 바로 메뉴로 복귀
+            [ -z "$IN_BASHCOMM" ] && declare -F "${command%% *}" >/dev/null 2>&1 && nodone=y
         fi
         # log
         # cmd "/path/to/file" && echo $_ | xargs -I {} sh -c 'chmod +x {} && cat {}'
