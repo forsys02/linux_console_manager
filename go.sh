@@ -2236,7 +2236,7 @@ menufunc() {
                             _m_disp_nums[${#_m_disp_nums[@]}]=""
                         fi
                         _sec_hdr="$(_ui_fmt_section "$_sec_txt")"
-                        _m_disp_lines[${#_m_disp_lines[@]}]="  $(ko "\033[1;36m${_sec_hdr}\033[0m")"
+                        _m_disp_lines[${#_m_disp_lines[@]}]="  $(ko "\033[1;36m%s\033[0m" "$_sec_hdr")"
                         _m_disp_nums[${#_m_disp_nums[@]}]=""
                         continue
                         ;;
@@ -2273,7 +2273,7 @@ menufunc() {
                                 _m_disp_lines[${#_m_disp_lines[@]}]=""
                                 _m_disp_nums[${#_m_disp_nums[@]}]=""
                             fi
-                            _m_disp_lines[${#_m_disp_lines[@]}]="  $(ko "\033[1;36m${_ghdr}\033[0m")"
+                            _m_disp_lines[${#_m_disp_lines[@]}]="  $(ko "\033[1;36m%s\033[0m" "$_ghdr")"
                             _m_disp_nums[${#_m_disp_nums[@]}]=""
                         fi
                     fi
