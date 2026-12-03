@@ -15840,7 +15840,7 @@ _tui_p() {
     local _fmt="$1"
     shift
     if [ "${_TUI_ENC:-utf8}" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
-        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+        printf "$_fmt" "$@" | _dm_iconv_euckr
     else
         printf "$_fmt" "$@"
     fi
@@ -16040,7 +16040,7 @@ _dk_p() {
     local _fmt="$1"
     shift
     if [ "$_DK_ENC" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
-        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+        printf "$_fmt" "$@" | _dm_iconv_euckr
     else
         printf "$_fmt" "$@"
     fi
@@ -18878,7 +18878,7 @@ _px_p() {
     local _fmt="$1"
     shift
     if [ "$_PX_ENC" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
-        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+        printf "$_fmt" "$@" | _dm_iconv_euckr
     else
         printf "$_fmt" "$@"
     fi
@@ -20499,7 +20499,7 @@ _btui_p() {
         *)      _fmt="${_fmt}\\033[K" ;;
     esac
     if [ "${_BTUI_ENC:-utf8}" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
-        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+        printf "$_fmt" "$@" | _dm_iconv_euckr
     else
         printf "$_fmt" "$@"
     fi
@@ -21480,7 +21480,7 @@ _nm_p() {
     local _fmt="$1"
     shift
     if [ "$_NM_ENC" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
-        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+        printf "$_fmt" "$@" | _dm_iconv_euckr
     else
         printf "$_fmt" "$@"
     fi
@@ -22899,7 +22899,7 @@ _lm_p() {
     local _fmt="$1"
     shift
     if [ "$_LM_ENC" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
-        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+        printf "$_fmt" "$@" | _dm_iconv_euckr
     else
         printf "$_fmt" "$@"
     fi
@@ -24007,7 +24007,7 @@ _sc_p() {
     local _fmt="$1"
     shift
     if [ "$_SC_ENC" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
-        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+        printf "$_fmt" "$@" | _dm_iconv_euckr
     else
         printf "$_fmt" "$@"
     fi
@@ -25115,7 +25115,7 @@ _hm_p() {
     local _fmt="$1"
     shift
     if [ "$_HM_ENC" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
-        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+        printf "$_fmt" "$@" | _dm_iconv_euckr
     else
         printf "$_fmt" "$@"
     fi
@@ -26119,7 +26119,7 @@ _lg_p() {
     local _fmt="$1"
     shift
     if [ "$_LG_ENC" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
-        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+        printf "$_fmt" "$@" | _dm_iconv_euckr
     else
         printf "$_fmt" "$@"
     fi
@@ -31556,7 +31556,7 @@ _tm_p() {
     local _fmt="$1"
     shift
     if [ "$_TM_ENC" = "euckr" ] && declare -f _dm_iconv_euckr >/dev/null 2>&1; then
-        printf "$_fmt" "$@" | _dm_iconv_euckr | iconv -f UTF-8 -t EUC-KR//TRANSLIT 2>/dev/null || printf "$_fmt" "$@"
+        printf "$_fmt" "$@" | _dm_iconv_euckr
     else
         printf "$_fmt" "$@"
     fi
