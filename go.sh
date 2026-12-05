@@ -19739,6 +19739,7 @@ _px_ssh_key_enter() {
         _rc=$?
         if [ "$_rc" -ne 0 ]; then
             _px_p '\033[1;31m✖ SSH 공개키 삽입에 실패했습니다 (exit=%s).\033[0m\n' "$_rc"
+            _px_p '\033[1;33m  · Debian 등 root 비번이 잠긴 VM 은 enter 메뉴 5번(root SSH 로그인 활성화)을 먼저 실행하세요.\033[0m\n'
             _px_pause
             return "$_rc"
         fi
@@ -19752,6 +19753,60 @@ _px_ssh_key_enter() {
         ssh "${_user}@${_ip}"
     fi
     return $?
+}
+
+# [기능] root SSH/콘솔 로그인 활성화 (Debian 등 cloud 이미지 대응)
+# - 기존 cloud-init 스니펫(ssh_pwauth: true)으로 하던 작업을 실행 중인 VM 메뉴에서 바로 수행한다.
+# - Guest Agent 로 root 비번 재설정/잠금 해제 + sshd PermitRootLogin/PasswordAuthentication yes.
+# - sshd drop-in 은 first-wins 이므로 00- 접두사 (50-cloud-init.conf 보다 먼저 읽힘).
+_px_root_login_enable() {
+    local _vmid="$1" _nm="$2" _node="$3"
+    local _pw1="" _pw2="" _b64="" _cmd="" _out="" _rc=0
+    _px_p '\n\033[1;36m◈ root SSH 로그인 활성화: qemu/%s (%s) @%s\033[0m\n' "$_vmid" "$_nm" "$_node"
+    _px_p '  • root 새 비밀번호를 설정하고 sshd 의 PermitRootLogin/PasswordAuthentication 을 yes 로 바꿉니다.\n'
+    _px_p '  • 기존 root 비밀번호가 있으면 덮어씁니다. (시리얼 콘솔 로그인에도 같은 비번 사용)\n'
+
+    if [ "$_node" = "$_PX_NODE" ]; then
+        qm agent "$_vmid" ping >/dev/null 2>&1
+    else
+        ssh "$_node" "qm agent ${_vmid} ping" >/dev/null 2>&1
+    fi
+    if [ $? -ne 0 ]; then
+        _px_p '\033[1;31m✖ QEMU Guest Agent 응답이 없습니다.\033[0m\n'
+        _px_p '  VM 옵션에 \033[1;33magent: 1\033[0m 이 켜져 있고 게스트에 \033[1;33mqemu-guest-agent\033[0m 가 실행 중이어야 합니다.\n'
+        _px_p '  · 대신 시리얼 콘솔(enter 메뉴 2번)로 접속해 직접 설정할 수 있습니다.\n'
+        _px_pause
+        return 1
+    fi
+
+    read -s -p "새 root 비밀번호: " _pw1 </dev/tty; echo
+    read -s -p "한 번 더 입력: " _pw2 </dev/tty; echo
+    if [ -z "$_pw1" ]; then
+        _px_p '\033[1;31m✖ 비밀번호가 비어 있습니다.\033[0m\n'; _px_pause; return 1
+    fi
+    if [ "$_pw1" != "$_pw2" ]; then
+        _px_p '\033[1;31m✖ 비밀번호가 서로 다릅니다.\033[0m\n'; _px_pause; return 1
+    fi
+    # 비밀번호는 base64 로만 전달 (호스트 프로세스 목록에 평문 노출 방지)
+    _b64=$(printf '%s' "$_pw1" | base64 | tr -d '\n')
+
+    _cmd="set -e; P=\$(printf %s ${_b64} | base64 -d); printf \"root:%s\\n\" \"\$P\" | chpasswd; passwd -u root 2>/dev/null || true; usermod -U root 2>/dev/null || true; mkdir -p /etc/ssh/sshd_config.d 2>/dev/null || true; if [ -d /etc/ssh/sshd_config.d ]; then printf \"PermitRootLogin yes\\nPasswordAuthentication yes\\n\" > /etc/ssh/sshd_config.d/00-enable-root-login.conf; fi; sed -i -r \"s/^#?PermitRootLogin .*/PermitRootLogin yes/; s/^#?PasswordAuthentication .*/PasswordAuthentication yes/\" /etc/ssh/sshd_config 2>/dev/null || true; grep -q \"^PermitRootLogin yes\" /etc/ssh/sshd_config 2>/dev/null || printf \"PermitRootLogin yes\\n\" >> /etc/ssh/sshd_config; grep -q \"^PasswordAuthentication yes\" /etc/ssh/sshd_config 2>/dev/null || printf \"PasswordAuthentication yes\\n\" >> /etc/ssh/sshd_config; if sshd -t 2>/dev/null; then systemctl restart sshd 2>/dev/null || systemctl restart ssh 2>/dev/null || service sshd restart 2>/dev/null || service ssh restart 2>/dev/null || true; echo SSHD-RESTARTED; else echo SSHD-CONFIG-INVALID; fi; echo ROOT-LOGIN-DONE"
+
+    if [ "$_node" = "$_PX_NODE" ]; then
+        _out=$(qm guest exec "$_vmid" -- bash -c "$_cmd" 2>&1); _rc=$?
+    else
+        _out=$(ssh "$_node" "qm guest exec ${_vmid} -- bash -c '${_cmd}'" 2>&1); _rc=$?
+    fi
+
+    _px_p '\n\033[1;33m[Guest Agent 결과]\033[0m\n'
+    printf '%s\n' "$_out" | head -c 2000; echo
+    if printf '%s' "$_out" | grep -q 'ROOT-LOGIN-DONE'; then
+        _px_p '\n\033[1;32m✔ root SSH/콘솔 로그인 활성화 완료! (root 비밀번호 = 방금 입력한 값)\033[0m\n'
+        _px_p '  · 이제 enter 메뉴 1번(SSH) 또는 2번(시리얼 콘솔)에서 root 로 로그인할 수 있습니다.\n'
+    else
+        _px_p '\n\033[1;31m✖ 설정 중 오류가 있었습니다 (exit=%s). 위 Guest Agent 출력을 확인하세요.\033[0m\n' "$_rc"
+    fi
+    _px_pause
 }
 
 _px_guest_shell() {
@@ -19881,7 +19936,7 @@ _px_run_power() {
 _px_vm_action() {
     local _act="$1" _idx="$2"
     local _meta="${_PX_META[$_idx]}"
-    local _type _node _vmid _nm _lock _st _ans _conf _sn _desc _stg _newid _newnm _path _out
+    local _type _node _vmid _nm _lock _st _ans _conf _sn _desc _stg _newid _newnm _path _out _rc
     IFS='|' read -r _type _node _vmid _nm _lock < <(printf '%s\n' "$_meta")
     _st="${_PX_STATE[$_idx]}"
     _path="/nodes/${_node}/${_type}/${_vmid}"
@@ -20000,16 +20055,22 @@ _px_vm_action() {
                     ssh -t "$_node" "pct enter ${_vmid}"
                 fi
             else
-                _px_p '  1) SSH 접속 (qssh %s root)\n  2) 시리얼 콘솔 (qm terminal %s — serial0 미설정 시 자동 설정 안내)\n  3) Guest Agent 응급 쉘 (qm guest exec — SSH·네트워크 없이 직통 실행)\n  4) SSH 키 삽입 후 비번 없이 로그인 (최초 1회 비번 입력 → 공개키 자동 등록)\n  0) 취소\n' "$_vmid" "$_vmid"
+                _px_p '  1) SSH 접속 (qssh %s root)\n  2) 시리얼 콘솔 (qm terminal %s — serial0 미설정 시 자동 설정 안내)\n  3) Guest Agent 응급 쉘 (qm guest exec — SSH·네트워크 없이 직통 실행)\n  4) SSH 키 삽입 후 비번 없이 로그인 (최초 1회 비번 입력 → 공개키 자동 등록)\n  5) root SSH 로그인 활성화 (Debian 등 — root 비번 설정 + sshd 허용)\n  0) 취소\n' "$_vmid" "$_vmid"
                 read -p "진입 방식 선택 [1]: " _ans </dev/tty
                 case "$_ans" in
                     0) return ;;
                     2) _px_serial_enter "$_vmid" "$_nm" "$_node" ;;
                     3) _px_guest_shell "$_vmid" "$_nm" "$_node" ;;
                     4) _px_ssh_key_enter "$_vmid" "$_nm" "$_node" ;;
+                    5) _px_root_login_enable "$_vmid" "$_nm" "$_node" ;;
                     *)
                         if declare -f qssh >/dev/null 2>&1; then
                             qssh "$_vmid" root
+                            _rc=$?
+                            if [ "$_rc" -ne 0 ]; then
+                                _px_p '\n\033[1;33m  · root SSH 실패 시: enter 메뉴 5번(root SSH 로그인 활성화) 또는 2번(시리얼 콘솔)을 사용하세요.\033[0m\n'
+                                _px_pause
+                            fi
                         else
                             _px_p '\033[1;33mqssh 함수를 찾을 수 없어 시리얼 콘솔로 전환합니다.\033[0m\n'
                             _px_serial_enter "$_vmid" "$_nm" "$_node"
